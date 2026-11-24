@@ -12,14 +12,13 @@ std::vector<std::vector<FunctionId>>
     activeFuncs( const topology::HierarchicalTPCombinatorialMap& cmap,
                  const std::vector<std::shared_ptr<const TPSplineSpace>>& refinement_levels )
 {
-    const std::vector<std::vector<topology::Cell>> leaf_elements = leafElements( cmap );
+    detail::ActivityWorkspace workspace( cmap, leafElements( cmap ) );
     std::vector<std::vector<FunctionId>> active_funcs;
 
     for( size_t i = 0; i < refinement_levels.size(); i++ )
     {
         const auto& level_ss = refinement_levels.at( i );
-        const std::set<FunctionId> level_active_funcs =
-            detail::levelActiveFunctions( cmap, leaf_elements, i, *level_ss );
+        const std::set<FunctionId> level_active_funcs = detail::levelActiveFunctions( workspace, i, *level_ss );
 
         active_funcs.emplace_back( level_active_funcs.begin(), level_active_funcs.end() );
     }

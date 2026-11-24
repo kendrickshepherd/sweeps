@@ -15,7 +15,7 @@ struct ActiveFuncs
 ActiveFuncs activeFuncs( const topology::HierarchicalMultiPatchCombinatorialMap& cmap,
                          const std::vector<std::shared_ptr<const MultiPatchSplineSpace>>& refinement_levels )
 {
-    const std::vector<std::vector<topology::Cell>> leaf_elements = leafElements( cmap );
+    detail::ActivityWorkspace workspace( cmap, leafElements( cmap ) );
     std::set<topology::Cell> pruned_cells;
     std::vector<std::vector<std::vector<FunctionId>>> active_funcs(
         refinement_levels.front()->subSpaces().size(),
@@ -28,8 +28,7 @@ ActiveFuncs activeFuncs( const topology::HierarchicalMultiPatchCombinatorialMap&
     for( size_t level_ii = 0; level_ii < refinement_levels.size(); level_ii++ )
     {
         const auto& level_ss = refinement_levels.at( level_ii );
-        const std::set<FunctionId> level_active_funcs =
-            detail::levelActiveFunctions( cmap, leaf_elements, level_ii, *level_ss );
+        const std::set<FunctionId> level_active_funcs = detail::levelActiveFunctions( workspace, level_ii, *level_ss );
 
         for( size_t patch_ii = 0; patch_ii < level_ss->subSpaces().size(); patch_ii++ )
         {

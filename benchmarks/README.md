@@ -110,8 +110,10 @@ The report includes:
 
 - Constructor and policy-check seconds, separate from verification.
 - Frozen-reference and production-helper seconds measured after construction
-  (warm, reference first). These are diagnostic timings, not an isolated
-  cold-start experiment. Verification time is not constructor time.
+  (warm, reference first). Production-helper seconds include building the
+  helper's activity workspace once per checked space. These are diagnostic
+  timings, not an isolated cold-start experiment. Verification time is not
+  constructor time.
 - Exact-checked level count, leaf/function counts, and extraction nonzeros.
 - A stable activity fingerprint for repeat summaries. Exact set comparisons
   are the correctness gate; the fingerprint is not a cryptographic proof.

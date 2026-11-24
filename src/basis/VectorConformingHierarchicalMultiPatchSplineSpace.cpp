@@ -118,7 +118,7 @@ namespace
         const topology::HierarchicalMultiPatchCombinatorialMap& cmap,
         const std::vector<std::shared_ptr<const VectorConformingMultiPatchSplineSpace>>& refinement_levels )
     {
-        const std::vector<std::vector<topology::Cell>> leaf_elements = topology::leafElements( cmap );
+        detail::ActivityWorkspace workspace( cmap, topology::leafElements( cmap ) );
         std::vector<std::vector<std::vector<FunctionId>>> active_funcs(
             refinement_levels.front()->subSpaces().size(),
             std::vector<std::vector<FunctionId>>( refinement_levels.size() ) );
@@ -129,7 +129,7 @@ namespace
         {
             const auto& level_ss = refinement_levels.at( level_ii );
             const std::set<FunctionId> level_active_funcs =
-                detail::levelActiveFunctions( cmap, leaf_elements, level_ii, *level_ss );
+                detail::levelActiveFunctions( workspace, level_ii, *level_ss );
 
             size_t level_active_index = 0;
             for( const FunctionId& fid : level_active_funcs )

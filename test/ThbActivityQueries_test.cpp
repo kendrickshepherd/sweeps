@@ -141,7 +141,7 @@ namespace
         return out;
     }
 
-    // Oracle: the cells covered by a coarser leaf through iterateChildren, as levelActiveFunctions builds them.
+    // Oracle: the cells covered by a coarser leaf through iterateChildren, as the frozen reference builds them.
     template <typename CMap>
     void checkRegion( const CMap& cmap, const FixtureLevels& fixture, const std::string& where, Counts& counts )
     {

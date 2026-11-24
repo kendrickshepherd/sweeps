@@ -2783,7 +2783,8 @@ MEDIUM PRIORITY — Architectural / Correctness
              committed 0e8a7d9.  C design agreed 2026-11-18; build-
              environment guard committed f77d987; clean depth-7 run
              captured (timings not a reference, see below); increment 1
-             in the working tree, awaiting review.  STEP 10.7 below.]
+             committed c5d9784; increment 2 reviewed 2026-11-24,
+             closeouts applied, awaiting commit.  STEP 10.7 below.]
        10.8  StokesFlow-side integration test, in that repository and
              committed there: estimate, mark, grade, close, construct in
              Sweeps, validate P_n, every cycle.  Single patch first;
@@ -4387,7 +4388,7 @@ MEDIUM PRIORITY — Architectural / Correctness
          c_baseline.
      STEP 10.7, C INCREMENT 1 (2026-11-18): region and local-support
      queries with tests.  Nothing in production includes them; activity
-     is unchanged.  In the working tree, awaiting review.
+     is unchanged.  Committed c5d9784.
      Files.
        src/topology/ThbLevelDomains.hpp and src/basis/ThbLocalSupport.hpp,
        header-only, namespace detail.  test/ThbActivityQueries_test.cpp,
@@ -4510,6 +4511,210 @@ MEDIUM PRIORITY — Architectural / Correctness
        explicit SmallVector.hpp include in both headers; the wording on
        production changes, the NURBS question and the support-table
        description corrected above.
+     STEP 10.7, C INCREMENT 2 (2026-11-20): the three activity callers
+     use the leaf-local queries.  Reviewed 2026-11-24; closeouts applied
+     (Review, at the end), awaiting commit.
+     Files.
+       src/basis/ThbActiveFunctions.hpp rewritten; the four-argument
+       template helper is removed.  HierarchicalTPSplineSpace.cpp,
+       HierarchicalMultiPatchSplineSpace.cpp and VectorConforming-
+       HierarchicalMultiPatchSplineSpace.cpp each build one
+       ActivityWorkspace and pass it to every level.  test/support/
+       ThbActivityChecks.hpp builds one per checked space and adds its
+       construction to production seconds.  New
+       test/ThbActivityWorkspace_test.cpp, [thb_workspace], 3 cases,
+       registered in test/CMakeLists.txt.  benchmarks/README.md notes
+       the workspace in production-helper seconds.  The frozen reference
+       is untouched.  No other caller of the removed helper exists in
+       the repository, StokesFlow included (grep).
+     Design, as implemented.
+       ActivityWorkspace(cmap, leaves) owns the leafElements() lists, the
+       LevelDomains built from them and the TensorSupport cache shared by
+       every level.  Candidates are the union of connectivity over the
+       level's leaves, as before.  TP: a candidate is kept iff its
+       support lies in Omega^level; leaf-local.  Scalar multipatch: per
+       patch, each (patch, local) entry of the level's function-id map
+       whose global is still a candidate has its local support tested;
+       the first failure drops the global.  Vector: the same per
+       scalarTPBases() component, local ids offset by the earlier
+       components' sizes.  The multipatch scans visit every map entry
+       per level, so multipatch activity is not fully leaf-local, as
+       designed.  std::set<FunctionId> is kept.
+     Not mechanical.
+       Admitted inputs narrowed: the helper was a template over any
+       hierarchical cmap and level space with connectivity; it is now
+       three overloads (TPSplineSpace, MultiPatchSplineSpace,
+       VectorConformingMultiPatchSplineSpace), and TP spaces must have
+       BSplineSpace1d factors.  New throw paths, all reached while a
+       hierarchical space is built: invalid_argument from levelDomains
+       (increment 1) when the workspace is built; invalid_argument for a
+       workspace / level-space patch-count mismatch; invalid_argument
+       from TensorSupport for factors that are not BSplineSpace1d (the
+       only 1d SplineSpace in src/); logic_error from SupportRanges1d;
+       out_of_range from LevelDomains for a support cell outside the
+       hierarchy (N2 below reaches it).  Two logic_error guards (a
+       patch's function map against its space or components) are
+       unreachable through public construction; no direct test.
+     Fixtures, from the helper code.  Degree 2, one ratio-2 transition.
+       L-shape: 2d and 3d, four patches of one cell; 2d Flip1d, 3d
+       ZeroToZero.  Patches 1 and 2 share a face with patch 0; patch 3
+       meets it only at the junction (a vertex in 2d, an edge in 3d);
+       REQUIRE that no 0-3 connection exists.  Patches 0-2 are refined;
+       patch 3 stays coarse.  For each level-1 global with
+       representatives on patches 0 and 3: representatives on all four
+       patches, on a level-1 leaf of patch 0, inside Omega^1 on patches
+       0-2 and outside on patch 3, and absent from the direct and the
+       stored level-1 sets.  Inside/outside comes from an oracle
+       independent of LevelDomains: tensorCellSupports, a cell outside
+       iff its parent is a level-0 leaf (valid with level 0 alone
+       refined).
+       Self-glue: one patch, side 0 glued to side 1 both ways; 2d Flip1d
+       cells {2,2}, 3d ZeroToOne cells {2,1,1}.  The level-0 cells at the
+       low or the high end of axis 0 are refined.  Every level-1
+       candidate with two representatives, exactly one outside Omega^1,
+       is absent from direct and stored; both orders must occur.
+       Guards: a TP workspace (jump marks, cells {2,2}) and a two-patch
+       one.  leaves() equals leafElements(); patch counts 1 and 2; each
+       direct TP level result equals the frozen reference (added at
+       review); one cache entry per distinct 1d component, unchanged by
+       a repeat call.
+       invalid_argument for a TP workspace with a multipatch level, a
+       two-patch workspace with a TP level, a one-patch workspace with a
+       two-patch vector level, and an extra or missing leaf list;
+       out_of_range for level == count (TP, scalar, vector).
+       The L-shape and self-glue fixtures then compare H1, H(div),
+       H(curl) and L2 activity on every level with the frozen reference,
+       direct and stored.
+     Counts, MEASURED on the unmodified build (-s success output).
+       L-shape junction globals: 2d 1, 3d 4.  Self-glue one-outside
+       candidates: 2d 6 per refinement, 3d 16 per refinement; earlier-
+       only / later-only totals 6 / 6 and 16 / 16 (named for the
+       representative that alone is outside).  Per refinement, from
+       N4 and N5 below: 2d low end 6 later-only, high end 6 earlier-only;
+       3d 8 and 8 at each end.  Cache entries: 4.  193 assertions in 3
+       cases (195 after the review closeout).
+     Predictions, written before each run (predictions.txt,
+       before_predictions.txt, after_predictions.txt).  Held: unmutated
+       suites pass; the counts above (the 3d earlier / later split was
+       not predicted); survivals N1 in W, N5 on the L-shape, W1 in W;
+       N8 caught in W only by the cache-size pins; L2 passes under N6
+       and N7; W1-W3 fail constructor checks only, within their own
+       family.  Missed: N8 survives Q (predicted caught).  N2 is caught
+       in W by a throw at construction, not by the predicted
+       checkAllSpaces mismatch.  W1 in Q was not predicted either way;
+       it survives for N8's reason.  After-run: every invariant held but
+       the control.  The prediction was reference medians "within about
+       5%", else not comparable; F1 drifted 5.5% (F1n 3.2%, F1w 4.9%, F2
+       3.7%).  Accepted at review as comparable: "about 5%" was a
+       heuristic, small against 43-52% constructor and 99% helper
+       changes.
+     Fault injections, MEASURED.  In-place edits of the tracked headers
+       and callers, then basis and the three test targets rebuilt; each
+       run restored and SHA-256 checked.  Failed assertions in the
+       reference / queries / workspace tests (R / Q / W):
+         M0  unmodified                             0 /  0 /   0
+         N1  region walk: parent level only        24 / 53 /   0
+         N2  support end u(i+p), not u(i+p+1)      45 / 76 /   3
+         N3  scalar scan skips the last patch      10 / 25 / 114
+         N4  first-scanned representative only     10 / 15 /  64
+         N5  last-scanned representative only       6 / 12 /  50
+         N6  vector offset always 0                12 / 20 /  18
+         N7  vector prunes component 0 only        12 / 20 /  18
+         N8  TP candidates unpruned                28 /  0 /   2
+         N9  scalar candidates unpruned            12 / 25 / 114
+         N10 vector candidates unpruned            12 / 20 /  18
+         W1  TP caller drops one id per level      34 /  0 /   0
+         W2  scalar multipatch caller, same        12 / 25 /  18
+         W3  vector caller, same                   12 / 20 /  18
+       Every mutant fails at least one file.  N1 survives W: every new
+       fixture refines level 0 only, where the parent walk is exact.
+       N8 and W1 survive Q: Q builds TP spaces only for region and
+       support queries; its activity checks are multipatch.  TP activity
+       is covered by R; in W N8 fails only the two cache-size pins (0
+       entries, 4 expected: no TensorSupport is built), and W has no TP
+       activity comparison (before the review closeout; see Review).
+       N2: every R and W failure is "LevelDomains
+       query is outside the hierarchy", thrown while spaces are built
+       (each W case aborts).  Q's 76: 52 of that throw, 10 1d oracle
+       mismatches (checkRanges1d throws), 4 direct range pins (three 1d
+       hand examples, one tensor) and 10 positivity counts left at zero
+       by the throws.  N4 fails exactly the later-only pins, N5 the
+       earlier-only ones, and N5 leaves the L-shape passing (patch 3 is
+       scanned last and is the only outside representative).  N6, N7,
+       N10 and W3 fail only H(div)/H(curl) checks; W2 only H1/L2.
+       W1-W3 fail only constructor checks, never direct ones.
+       Harness defect, found and fixed: the restore used shutil.copy2,
+       which keeps the old mtime, so make skipped the restored file and
+       the next mutant linked stale objects.  The build logs show each
+       of N1-N10 recompiled all six dependents (three sources, three
+       tests), so they were unaffected.  W1-W3 edit one source each and
+       were contaminated.  They were rerun after a full rebuild of the
+       restored tree, with a fresh-mtime restore; each rerun build
+       recompiled its own source, W2 and W3 also the one restored before
+       them.  After the final restore, libbasis, libtopology and the
+       three test binaries equal their pre-mutation SHA-256.
+     Increment-1 open items.  Vector local indexing: component blocks in
+       scalarTPBases() order; it equals the reference on every H(div)
+       and H(curl) fixture, and N6/N7 break it.  Same-patch
+       representatives: the self-glue case, N4/N5.  F1n and timings:
+       below.
+     Full suite, MEASURED: full build exit 0, no warning lines; ctest
+       -j 8, 298/298 pass, 97.6 s (295 plus the three new cases).
+       git diff --check clean; changed C++ lines at most 120 columns,
+       ledger lines at most 80.
+     Timings, MEASURED (2026-11-20): one session, AC power, Low Power
+       Mode off (pmset before each run).  Same command: F1 F1n F1w F2,
+       depth 7, three fresh processes each.  Before: c5d9784, dirty
+       false.  After: this tree, dirty true, git_status the seven
+       increment-2 paths (README edited after the run; not a benchmark
+       input).  Both exit 0, AppleClang 17.0.0.17000013.  All 12
+       after-runs' leaves, function counts, extraction nonzeros, compared
+       levels and fingerprints equal the before-runs'.  Only
+       libbasis.dylib and the benchmark binary differ in SHA-256.
+       Medians (s), before -> after:
+                   constructor        frozen ref        direct helper
+         F1      5.704 -> 3.230    2.351 -> 2.221    2.307 -> 0.003
+         F1n     4.243 -> 2.330    1.743 -> 1.688    1.735 -> 0.003
+         F1w     6.487 -> 3.281    3.045 -> 2.896    3.046 -> 0.038
+         F2     14.292 -> 6.926    6.699 -> 6.448    6.802 -> 0.060
+       Constructor ratios 0.57 / 0.55 / 0.51 / 0.48.  The direct helper
+       now includes workspace construction.  The frozen reference (the
+       unchanged control) ran 3-6% faster after, and so did the policy
+       check (3-7%): the machine was slightly faster, which is small
+       against the changes measured.  Constructor savings exceed the old
+       helper's seconds by 0.16-0.57 s, 2.5-4.2% of the before
+       constructor medians, the same size as the control drift;
+       construction was not separately profiled, so the excess is not
+       attributed.  F1/F1n/F1w exercise the TP overload, F2 the scalar
+       and vector multipatch overloads.  F1n, the NURBS
+       wiring regression, passes every exact comparison.  Load: FortiTray
+       used 36-96% of one of 16 logical cores at the before start and
+       100% at the after start, and was out of the top three at both
+       ends.  Peak RSS is resident size, not retained memory; not
+       compared.
+       Reports, logs, predictions and mutant logs: c_inc2 in the
+       scratchpad directory named above.
+     Review (2026-11-24): functionally correct, no production blocker.
+       Closeouts:
+       (1) Timing comparison accepted (Predictions above).
+       (2) The TP guard loop compares each direct level result with
+         referenceLevelActiveFunctions, instead of only requiring no
+         throw.  N8 rerun, MEASURED: W fails 3, the level-1 comparison
+         (expected 12, got 24: axis-0 functions 2 and 3, kept on every
+         row) and the two cache-size pins; level 0 passes (nothing to
+         prune); R 28 and Q 0 as before.  Predicted exactly
+         (review/predictions.txt).  The restore rebuilt all six
+         dependents; artifacts equal the pre-mutation snapshot.
+       (3) The two logic_error map guards stay untested: public
+         construction already guarantees what they check.
+       (4) Stale comments corrected: src/topology/ThbLevelDomains.hpp
+         lines 145 and 160 ("as leafElements( cmap ) returns them") and
+         ThbActivityQueries_test.cpp line 144 ("as the frozen reference
+         builds them").
+       Reruns, MEASURED: build with no warning lines; workspace 195 / 3,
+       reference 108 / 5, queries 223 / 7; git diff --check clean.  No
+       full-suite rerun, per review: production changes are
+       comment-only.  Logs: c_inc2/review in the scratchpad.
 
 
 2. Per-Element DOF Alignment at Flipped Multi-Element Patch Interfaces

@@ -34,13 +34,17 @@ namespace thb_test
     {
         if( stored.size() != levels.size() ) throw std::runtime_error( name + ": wrong stored level count" );
         const auto leaves = leafElements( cmap );
+        const auto workspace_start = std::chrono::steady_clock::now();
+        basis::detail::ActivityWorkspace workspace( cmap, leaves );
+        report.production_seconds +=
+            std::chrono::duration<double>( std::chrono::steady_clock::now() - workspace_start ).count();
         for( const unsigned char ch : name ) hashWord( report, ch );
         for( size_t level = 0; level < levels.size(); level++ )
         {
             const auto start = std::chrono::steady_clock::now();
             const auto expected = referenceLevelActiveFunctions( cmap, leaves, level, *levels.at( level ) );
             const auto middle = std::chrono::steady_clock::now();
-            const auto actual = basis::detail::levelActiveFunctions( cmap, leaves, level, *levels.at( level ) );
+            const auto actual = basis::detail::levelActiveFunctions( workspace, level, *levels.at( level ) );
             const auto end = std::chrono::steady_clock::now();
             report.reference_seconds += std::chrono::duration<double>( middle - start ).count();
             report.production_seconds += std::chrono::duration<double>( end - middle ).count();

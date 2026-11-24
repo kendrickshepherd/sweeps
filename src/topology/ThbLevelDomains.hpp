@@ -142,7 +142,7 @@ namespace topology::detail
         return out;
     }
 
-    /// @param leaf_elements  Level-local leaf cells per level, as levelActiveFunctions receives them.
+    /// @param leaf_elements  Level-local leaf cells per level, as leafElements( cmap ) returns them.
     /// @throws std::invalid_argument unless there is one leaf list per level of top-dimensional cells.
     inline LevelDomains levelDomains( const HierarchicalTPCombinatorialMap& cmap,
                                       const std::vector<std::vector<Cell>>& leaf_elements )
@@ -157,7 +157,7 @@ namespace topology::detail
                              leaves );
     }
 
-    /// @param leaf_elements  Level-local leaf cells per level, as levelActiveFunctions receives them.
+    /// @param leaf_elements  Level-local leaf cells per level, as leafElements( cmap ) returns them.
     /// @throws std::invalid_argument unless there is one leaf list per level of top-dimensional cells.
     inline LevelDomains levelDomains( const HierarchicalMultiPatchCombinatorialMap& cmap,
                                       const std::vector<std::vector<Cell>>& leaf_elements )
