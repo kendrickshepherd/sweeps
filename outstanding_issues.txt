@@ -2778,13 +2778,14 @@ MEDIUM PRIORITY — Architectural / Correctness
              level construction and the validator on a deep single-patch
              hierarchy (StokesFlow allows level 7) and a multipatch one;
              decide whether any needs work before the loop relies on it.
-             [FIRST HALF DONE 2026-11-17, measurement only.  B1 and B2
-             committed b99440c.  C reference tests and opt-in benchmark
-             committed 0e8a7d9.  C design agreed 2026-11-18; build-
-             environment guard committed f77d987; clean depth-7 run
-             captured (timings not a reference, see below); increment 1
-             committed c5d9784; increment 2 reviewed 2026-11-24,
-             closeouts applied, awaiting commit.  STEP 10.7 below.]
+             [DONE 2026-11-24.  First half 2026-11-17, measurement
+             only.  B1 and B2 committed b99440c.  C reference tests and
+             opt-in benchmark committed 0e8a7d9.  C design agreed
+             2026-11-18; build-environment guard committed f77d987;
+             clean depth-7 run captured (timings not a reference, see
+             below); increment 1 committed c5d9784; increment 2, with
+             its review closeouts, committed 812c849.  B3 not done; D
+             recorded as item 22.  STEP 10.7 below, CLOSED at its end.]
        10.8  StokesFlow-side integration test, in that repository and
              committed there: estimate, mark, grade, close, construct in
              Sweeps, validate P_n, every cycle.  Single patch first;
@@ -2794,7 +2795,31 @@ MEDIUM PRIORITY — Architectural / Correctness
              environment.  First, in StokesFlow: 16 of its files, among
              them Required/CommonFuncs.py and Required/Solver_StokesFlow.py,
              set SWEEPS_API_PATH on import to a path on another machine,
-             overriding any value supplied (at 5262dab).
+             overriding any value supplied (at 5262dab).  CORRECTED
+             2026-11-24: 15 files assign it, at 5262dab and at e3d84f2
+             (2026-11-16, StokesFlow's main; not fetched).  The 16th
+             match is sweeps_path.py, StokesFlow's resolver, which reads
+             it; the assignment precedes ensure_sweeps_api_on_path() in
+             CommonFuncs.py and Solver_StokesFlow.py.  MEASURED: the
+             resolver raises ModuleNotFoundError with the hard-coded
+             value and resolves this checkout's build/src/api with it.
+             PATH FIX DONE 2026-11-30: StokesFlow 7c309a4, the user's
+             commit (origin/main names it; not fetched).  It removes the
+             15 assignments; sweeps_path.py returns SWEEPS_API_PATH (or
+             SWEEPSPATH) when set and raises ModuleNotFoundError if it
+             holds no build for the running Python, and the lookup moves
+             its folder to the front of sys.path; CommonFuncs.py and
+             Solver_StokesFlow.py set sys.path before importing; HWs/
+             paths come from __file__.  MEASURED at 7c309a4, python 3.8
+             -B, SWEEPS_API_PATH set: CommonFuncs, Solver_StokesFlow and
+             RefinementUtilities import from the StokesFlow root and from
+             another folder, splines from this checkout's build/src/api;
+             Inputfile imports from the root.  A missing or empty folder
+             raises; unset raises here, as no sibling build exists.  The
+             front-of-path move MEASURED on a scratch copy only: with a
+             stale splines first on PYTHONPATH, the import took the stale
+             module before the change and the build after.  The test
+             itself is not started.
        10.9  Documentation and ledger.
        Deferred: multipatch grading, including edge-versus-corner
          adjacency (D1), for which Sweeps could expose cross-interface
@@ -4512,8 +4537,8 @@ MEDIUM PRIORITY — Architectural / Correctness
        production changes, the NURBS question and the support-table
        description corrected above.
      STEP 10.7, C INCREMENT 2 (2026-11-20): the three activity callers
-     use the leaf-local queries.  Reviewed 2026-11-24; closeouts applied
-     (Review, at the end), awaiting commit.
+     use the leaf-local queries.  Reviewed 2026-11-24; with the closeouts
+     (Review, at the end), committed 812c849.
      Files.
        src/basis/ThbActiveFunctions.hpp rewritten; the four-argument
        template helper is removed.  HierarchicalTPSplineSpace.cpp,
@@ -4715,6 +4740,16 @@ MEDIUM PRIORITY — Architectural / Correctness
        reference 108 / 5, queries 223 / 7; git diff --check clean.  No
        full-suite rerun, per review: production changes are
        comment-only.  Logs: c_inc2/review in the scratchpad.
+     STEP 10.7 CLOSED (2026-11-24).  Done: B1 and B2 (b99440c) and C
+       (c5d9784, 812c849), each output-identical against its oracle.
+       Constructor medians at depth 7, MEASURED, each against its own
+       before run: B1+B2 0.69-0.78 of before (B1 AND B2 above); C
+       0.48-0.57 (increment 2 Timings).  Different sessions and
+       harnesses, so the ratios are not combined.  Not done: B3 (low
+       confidence; needs a new profile); finding (vi), the validator's
+       supports of every level function; D, recorded as item 22.  No
+       profile after C exists.  As at the first half, nothing measured
+       blocks 10.8; StokesFlow's per-cycle costs are 10.8's to measure.
 
 
 2. Per-Element DOF Alignment at Flipped Multi-Element Patch Interfaces
@@ -5416,7 +5451,7 @@ BLOCKING ITEM 1 STEP 6 — Found 2026-10-20, reviewed 2026-10-21
 
     Status: FIXED 2026-11-11, MEASURED: reproduced on a4258b4, then tested
     and probed on the fix.  Committed f171434.  Reviewed 2026-11-12: one
-    message correction, awaiting commit (REVIEW below).  Found during step
+    message correction, committed a8d9c1a (REVIEW below).  Found during step
     10.5's first half; recorded separately by the review (2026-11-06), not
     part of 10.5.
 
@@ -5635,3 +5670,59 @@ BLOCKING ITEM 1 STEP 6 — Found 2026-10-20, reviewed 2026-10-21
     function selection, an invalid side throwing std::invalid_argument
     (ValueError), Catch2 on rectangular meshes with a square control,
     and a smoke test for shape and translation only.
+
+
+22. Level Extraction Operators And The Prolongation Span Each Level's
+    Whole Domain
+    File(s): src/basis/HierarchicalTPSplineSpace.cpp  the constructor
+             (mLevelExtractionOps, line 57; TODO at line 60),
+             extractionOperator() (line 126), connectivity() (line 156),
+             numFunctions() (line 162), prolongationOperator() (line 196);
+             src/basis/NFormSupportPolicy.cpp (line 65);
+             src/api/SplinesAPI.cpp  the l2LevelSupports binding (line
+             603) and the hierarchical boundaryPerpendicularHDivFuncs
+             binding (line 795); benchmarks/ThbActivity_benchmark.cpp
+             extractionNnz() (line 82)
+
+    Status: cost MEASURED at STEP 10.7's first half (2026-11-17, before
+    B1, B2 and C), not since; the change ARGUED-FROM-CODE, not designed.
+    STEP 10.7's option D, recorded here as its recommendation said.  Not
+    scheduled; not before 10.8.
+
+    FINDING.  Level i's extraction operator has a column for every
+    function of the level-i space.  The constructor multiplies level
+    i-1's operator by refinementOp( level i-1, level i ), with the
+    active level-i columns zeroed, and appends the active rows.  Coarse
+    rows therefore keep the columns of level-i functions outside
+    Omega^i (finding (v)).  prolongationOperator accumulates the
+    unmasked refinementOp products from level 0.  C changed neither.
+    First half, F1(7): the extraction loop 21% and the prolongation 12%
+    of the samples; the operators 89% of retained memory.  The
+    validator computes tensorCellSupports for every level-l L2 function
+    (finding (vi), 7-8% of the constructor at L5-L7), and
+    l2LevelSupports returns them all; StokesFlow calls it at
+    Required/RefinementUtilities.py line 556 and keeps the active ones.
+    At depth 7, F1 has 385 leaves and 53236922 extraction nonzeros
+    (STEP 10.7, C REFERENCE TESTS AND BENCHMARK).
+
+    CONSUMERS, ARGUED-FROM-CODE.  connectivity() and extractionOperator()
+    read the columns of a cell's level-space functions; numFunctions()
+    reads the last operator's rows.  levelExtractionOperators() hands
+    the matrices to the boundaryPerpendicularHDivFuncs binding, which
+    reads a side's level-space columns, and to the benchmark's nonzero
+    count, a stable field whose recorded values would no longer match.
+    prolongationOperator keeps only the active columns of each product,
+    so its result could stay the same with fewer intermediate columns.
+    connectivity() also takes lower-dimensional cells by level dart.
+
+    PLAN (proposal; needs design and review).  Restrict the level
+    operators, their refinementOp products and the prolongation's
+    intermediates to the columns the level's leaves need; restrict the
+    validator's supports and l2LevelSupports likewise.  Not mechanical:
+    levelExtractionOperators() would return different matrices, the
+    benchmark's nonzero count would change, and l2LevelSupports is
+    StokesFlow-facing.  Which columns each level must keep is the first
+    design question; connectivity() on lower-dimensional cells bears on
+    it.  First step: a profile after C, to measure what D would remove.
+    Oracle: the current results of every public query, compared
+    exactly.
