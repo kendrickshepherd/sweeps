@@ -156,5 +156,14 @@ set_tests_properties( python_refinement_policy_smoke_test PROPERTIES
     ENVIRONMENT PYTHONPATH=${CMAKE_BINARY_DIR}/src/api
     SKIP_RETURN_CODE 77 )
 
+add_test(
+    NAME python_knot_multiplicity_smoke_test
+    COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/KnotMultiplicity_smoke.py
+    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/src/api
+)
+set_tests_properties( python_knot_multiplicity_smoke_test PROPERTIES
+    ENVIRONMENT PYTHONPATH=${CMAKE_BINARY_DIR}/src/api
+    SKIP_RETURN_CODE 77 )
+
 add_test( NAME python_thb_benchmark_runner_test
     COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/ThbActivityBenchmarkRunner_test.py )

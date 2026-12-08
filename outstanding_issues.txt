@@ -5150,6 +5150,53 @@ MEDIUM PRIORITY — Architectural / Correctness
        annulus).
        Full ctest 315 of 315 (308 + the 7 new cases).  StokesFlow
        tests: 15 passed, its git status unchanged.
+       MERGE OF MASTER 2c4860b (MEASURED 2026-12-08, merge uncommitted).
+       Increments 1 to 5 are committed as 48bc3d4.  origin/master had
+       one commit not in piola_dev: 2c4860b (StokesFlow's author,
+       2026-11-17, "knot insertion for custom continuity").  It adds
+       new_knot_multiplicity (default 1) to the polynomial hierarchical
+       constructor and buildHierarchicalH1, bound for it and the
+       adaptive local class.  Each level inserts the midpoints with
+       multiplicity m, 1 <= m <= min( p_s, p_t ); otherwise
+       std::invalid_argument (ValueError).  m = 1 calls dyadicRefine as
+       before.  NURBS hierarchical and multipatch do not take it and
+       refine with multiplicity 1.  The commit had no tests.
+       Conflicts: 2, both in NavierStokesDiscretization.cpp; the hpp
+       and SplinesAPI.cpp merged cleanly.  Includes: piola_dev's.  The
+       constructor: increment 5 split it into a public constructor that
+       checks orientation and a protected DeferOrientationCheck one.
+       Both now take new_knot_multiplicity, the public one forwards it,
+       and the NURBS hierarchical constructor passes 1.  The tagged
+       declaration in the hpp needed it too, though that file merged
+       without conflict.  The two bound constructors' docstrings name
+       the argument and its range.
+       Predictions P1-P8 written first; all held:
+       - builds; full ctest 315 of 315 before the new test;
+       - test/KnotMultiplicity_smoke.py (ctest
+         python_knot_multiplicity_smoke_test), 3 x 2 cells,
+         p = (2, 2), (3, 3), (3, 2), every m, both bound classes:
+         - m = 0 and min( p_s, p_t ) + 1 raise the exact ValueError,
+           marked or not;
+         - every level 0 cell marked: H1, H(div) and L2 counts equal
+           level 1's tensor product counts (per direction H1 has
+           p + 1 + ( N - 1 ) + N m, L2 one fewer), e.g. p = 3, m = 3:
+           165, 304, 140; NFormSupport satisfied;
+         - two-level partial marks: H1 - H(div) + L2 = 1.  NFormSupport
+           runs; these raw marks fail it at every m, m = 1 included;
+         - x at the same knot-space point, refined against unrefined,
+           non-affine geometry: largest change 2.22e-15;
+         - the default equals m = 1; the corner fold still raises
+           "-1.08333 ... ( 2, 0 )" at m = 1 and 2.
+       Mutants, predicted first, restored by shutil.copy, sha1
+       checked.  M1, midpoints inserted with multiplicity 1 whatever
+       m: the 8 count checks with m >= 2 failed, nothing else.  M2, the
+       public constructor forwards 1 (a resolution bug): those 8 and
+       the 24 range checks failed.  Both as predicted.
+       Full ctest 316 of 316.
+       NOT TESTED at m > 1: leaf-local THB activity, NFormSupport on
+       partial hierarchies, l2LevelSupports, and the boundary and
+       interior edge queries.  Counts, the Euler count and the geometry
+       hold at m > 1; that those queries are right there is not shown.
 
 
 2. Per-Element DOF Alignment at Flipped Multi-Element Patch Interfaces

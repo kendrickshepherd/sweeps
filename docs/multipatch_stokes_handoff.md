@@ -1,6 +1,13 @@
 # Multipatch Stokes: what Sweeps provides, and what StokesFlow still needs
 
-Status as of 2026-12-01.  Sweeps provides everything below, and StokesFlow has not been changed.
+Status as of 2026-12-08.  Sweeps provides everything below.
+
+- **Sweeps:** branch `master` of github.com/kendrickshepherd/sweeps, the same commit as `piola_dev`.  It
+  includes `new_knot_multiplicity` (2c4860b) on the single-patch polynomial hierarchical classes.
+- **StokesFlow** (8314151) takes the Sweeps build from `SWEEPS_API_PATH=<sweeps build>/src/api` and
+  requires NFormSupport on each new single-patch hierarchy.  It has no multipatch changes yet.
+- **To start:** build Sweeps, run `docs/multipatch_stokes_example.py`, then `pytest tests` in StokesFlow.
+
 This note gives:
 
 - the contract;
@@ -47,6 +54,8 @@ nsd = splines.NavierStokesHierarchicalMultiPatchDiscretization(patches, gluing, 
   - A mark whose patch or (i, j) is out of range raises IndexError.
   - A mark that is not a leaf, or a repeated mark, raises RuntimeError.
   - A tuple in place of a `PatchElement` raises TypeError.
+- **Knot multiplicity.**  The multipatch class has no `new_knot_multiplicity`.  Each level inserts its
+  midpoint knots once, as `new_knot_multiplicity=1` does on one patch.
 - **Policy.**  `checkRefinementPolicy(RefinementPolicy.NFormSupport)` and
   `requireRefinementPolicy(...)` work as on one patch, and `PolicyFailure` has `patch`.
 
@@ -157,7 +166,7 @@ IndexError.
 
 ## 6. StokesFlow work list
 
-Line numbers are from StokesFlow's working tree on 2026-12-01.  Paths are relative to StokesFlow.
+Line numbers are from StokesFlow commit 8314151.  Paths are relative to StokesFlow.
 
 1. **Input.**
    - Build the discretization from a list of `PatchGeometry`s and a gluing.  This happens in
@@ -192,8 +201,8 @@ Line numbers are from StokesFlow's working tree on 2026-12-01.  Paths are relati
    - **Normal sign.**  The face loops get the outward normal by rotating the parent tangent by side
      name.  That is outward only where the patch's Jacobian determinant is positive.  Construction
      now refuses a patch whose determinant is not positive at a sample (§1), so a reflected patch
-     cannot reach the face loops.  A fold between samples still can.  The quadrature (`gq_bc.GetFaceQuadraturePoints`) is per parent side and
-     needs no change.
+     cannot reach the face loops.  A fold between samples still can.  The quadrature
+     (`gq_bc.GetFaceQuadraturePoints`) is per parent side and needs no change.
 3. **Coordinates.**  Use `mapping()` wherever `parametricPoint()` stands in for a position (§2):
    - `BoundaryConditions.py` line 229;
    - `Nitsche_tan.py` line 90;
