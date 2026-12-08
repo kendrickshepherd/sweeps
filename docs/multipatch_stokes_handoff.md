@@ -2,8 +2,9 @@
 
 Status as of 2026-12-08.  Sweeps provides everything below.
 
-- **Sweeps:** branch `master` of github.com/kendrickshepherd/sweeps, the same commit as `piola_dev`.  It
-  includes `new_knot_multiplicity` (2c4860b) on the single-patch polynomial hierarchical classes.
+- **Sweeps:** branch `piola_dev` of github.com/kendrickshepherd/sweeps.  Work there; `master` stays as it
+  is until this stabilizes.  `piola_dev` includes `new_knot_multiplicity` (2c4860b, from `master`) on the
+  single-patch polynomial hierarchical classes.
 - **StokesFlow** (8314151) takes the Sweeps build from `SWEEPS_API_PATH=<sweeps build>/src/api` and
   requires NFormSupport on each new single-patch hierarchy.  It has no multipatch changes yet.
 - **To start:** build Sweeps, run `docs/multipatch_stokes_example.py`, then `pytest tests` in StokesFlow.
