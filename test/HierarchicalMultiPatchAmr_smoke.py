@@ -1,5 +1,5 @@
 # Binding smoke test for the multipatch AMR layer: availability, input records, data shape, selected exact values,
-# the interiorEdgeSegments refusal and exception translation.  Correctness is tested in C++
+# interiorEdgeSegments record shape and exception translation.  Correctness is tested in C++
 # (HierarchicalMultiPatchAmr_test).
 import sys
 
@@ -77,7 +77,7 @@ build = splines.NavierStokesHierarchicalMultiPatchDiscretization
 nsd = build(patches, gluing, elems)
 
 for name in ("activeLeafElementInfo", "h1PatchLevelActiveIds", "l2PatchLevelActiveIds", "l2PatchLevelSupports",
-             "interiorEdgeSegments"):
+             "interiorEdgeSegments", "patchInterfaceEdgeSegments"):
     if not hasattr(nsd, name):
         print("missing binding: " + name)
         sys.exit(1)
@@ -174,13 +174,34 @@ for (p, level, fid), expected in exact_supports.items():
     check(actual == expected, "l2PatchLevelSupports(" + str(p) + ", " + str(level) + ")[" + str(fid) + "] is " +
           repr(sorted(actual)) + ", not " + repr(sorted(expected)))
 
-refusal = ("NotImplementedError: interiorEdgeSegments compares parametric coordinates as if all patches shared one "
-           "chart; it is not implemented for multipatch discretizations.")
-for form, call in (("nsd.interiorEdgeSegments()", nsd.interiorEdgeSegments),
-                   ("NavierStokesDiscretization.interiorEdgeSegments(nsd)",
-                    lambda: splines.NavierStokesDiscretization.interiorEdgeSegments(nsd))):
+# By hand: 10 segments within patch 0, the 20 of patch 1's marks (as alone, below) and 2 on the interface, patch 0's S1
+# leaves (1, 0) and (1, 1) against patch 1's level 0 S0 leaves.  Pairing and geometry are tested in C++.
+keys = {"first", "second", "first_start", "first_end", "second_start", "second_end"}
+face_type = type(nsd.elements()[0])
+patch_of = {info["dart"]: info["patch"] for info in infos}
+for form, call, expected in (("nsd.interiorEdgeSegments()", nsd.interiorEdgeSegments, 32),
+                             ("NavierStokesDiscretization.interiorEdgeSegments(nsd)",
+                              lambda: splines.NavierStokesDiscretization.interiorEdgeSegments(nsd), 32),
+                             ("nsd.patchInterfaceEdgeSegments()", nsd.patchInterfaceEdgeSegments, 2)):
     got = outcome(call)
-    check(got == refusal, form + ": " + got + ", not the NotImplementedError refusal")
+    check(got == "returned list of " + str(expected), form + ": " + got + ", not a list of " + str(expected))
+    if not got.startswith("returned list"):
+        continue
+    for k, segment in enumerate(call()):
+        where = form + " record " + str(k)
+        if not (isinstance(segment, dict) and set(segment) == keys):
+            problems.append(where + " lacks exactly " + ", ".join(sorted(keys)))
+            continue
+        if not all(isinstance(segment[key], face_type) and segment[key].dart in patch_of
+                   for key in ("first", "second")):
+            problems.append(where + ": first or second is not an element of elements()")
+            continue
+        points = keys - {"first", "second"}
+        check(all(isinstance(segment[key], np.ndarray) and segment[key].shape == (2,) for key in points),
+              where + ": a point is not a 2-vector")
+        if expected == 2:
+            check({patch_of[segment["first"].dart], patch_of[segment["second"].dart]} == {0, 1},
+                  where + ": does not join patch 0 to patch 1")
 
 # Patch 1 alone, marks (2, 0) then (5, 1): 20 pairs of leaves share an edge (by hand), one segment each.
 single = splines.NavierStokesHierarchicalDiscretization(patches[1].knot_vec_s, patches[1].knot_vec_t, degree, degree,

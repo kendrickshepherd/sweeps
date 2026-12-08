@@ -1,5 +1,6 @@
-# Binding smoke test for boundaryEdges(side) and boundaryElementDarts(side): data shape, selected exact values and
-# exception translation.  Their correctness is tested in C++ (PatchSideEdges_test).
+# Binding smoke test for boundaryEdges(side), boundaryElementDarts(side) and boundaryPerpendicularHDivFuncs(side):
+# data shape, selected exact values and exception translation.  Their correctness is tested in C++
+# (PatchSideEdges_test, HierarchicalMultiPatchAmr_test).
 import sys
 
 try:
@@ -94,6 +95,25 @@ for name, nsd in nsds.items():
         got = outcome(lambda: getattr(nsd, method)(unknown))
         check(got == "ValueError: Unknown patch side.",
               name + " " + method + "(PatchSide(7)): " + got + ", not ValueError: Unknown patch side.")
+
+# Ascending distinct H(div) ids.  Hand derived T1 value, tensor product 2 x 4: component 1 is 3 x 6 after
+# component 0's 4 x 5 = 20, so T1 is row 5 of component 1, ids 20 + 15 + ( 0, 1, 2 ).
+for name, nsd in nsds.items():
+    for side in sides:
+        where = name + " boundaryPerpendicularHDivFuncs(" + str(side) + ")"
+        try:
+            funcs = nsd.boundaryPerpendicularHDivFuncs(side)
+        except Exception as e:
+            problems.append(where + " raised " + type(e).__name__ + ": " + str(e))
+            continue
+        check(isinstance(funcs, list) and len(funcs) > 0 and all(isinstance(f, int) for f in funcs),
+              where + " is not a nonempty list of int")
+        check(funcs == sorted(set(funcs)), where + " is not ascending and distinct: " + repr(funcs))
+        if name == "tensor product 2 x 4" and side == splines.PatchSide.T1:
+            check(funcs == [35, 36, 37], where + " is " + repr(funcs) + ", not [35, 36, 37]")
+    got = outcome(lambda: nsd.boundaryPerpendicularHDivFuncs(unknown))
+    check(got == "ValueError: Unknown patch side.",
+          name + " boundaryPerpendicularHDivFuncs(PatchSide(7)): " + got + ", not ValueError: Unknown patch side.")
 
 for problem in problems:
     print(problem)

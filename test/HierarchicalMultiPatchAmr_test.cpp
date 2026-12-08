@@ -1,14 +1,18 @@
 // Item 1, step 10.5 (outstanding_issues.txt): the policy-free hierarchical multipatch discretization and the
 // per-patch leaf, support and activity queries an adaptive loop reads, each against an oracle built here from
-// the marks, the knots or the patch maps.
+// the marks, the knots or the patch maps.  Step 10.8: evaluation through the API class across interfaces.
 #include <catch2/catch_test_macros.hpp>
 #include <NavierStokesDiscretization.hpp>
 #include <HierarchicalMultiPatchCombinatorialMap.hpp>
 #include <HierarchicalMultiPatchSplineSpace.hpp>
 #include <CombinatorialMapMethods.hpp>
 #include <KnotVector.hpp>
+#include <ParentDomain.hpp>
 #include <ParentPoint.hpp>
+#include <SideCoordinateTransform.hpp>
+#include <SplineSpaceEvaluator.hpp>
 #include <TPSplineSpace.hpp>
+#include <TraceMesh.hpp>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -16,6 +20,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <random>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -811,4 +816,736 @@ TEST_CASE( "On one patch the multipatch queries agree with the single patch ones
                    tensorCellSupports( *single.L2_ss.refinementLevels().at( level ) ) );
         }
     }
+}
+
+// Step 10.8: evaluation through the API class's own evaluators, as the bindings do it.
+namespace
+{
+    constexpr double continuity_tol = 1e-10;
+
+    // Mixed: |a - b| <= continuity_tol * max( 1, |a|, |b| ).  False for a nonfinite input.
+    bool agree( const double a, const double b )
+    {
+        return std::abs( a - b ) <= continuity_tol * std::max( { 1.0, std::abs( a ), std::abs( b ) } );
+    }
+
+    bool agree( const Eigen::Vector2d& a, const Eigen::Vector2d& b )
+    {
+        return ( a - b ).norm() <= continuity_tol * std::max( { 1.0, a.norm(), b.norm() } );
+    }
+
+    std::string describe( const Eigen::Vector2d& p )
+    {
+        return "(" + std::to_string( p( 0 ) ) + ", " + std::to_string( p( 1 ) ) + ")";
+    }
+
+    Eigen::VectorXd randomCoefficients( const size_t n, const unsigned seed )
+    {
+        std::mt19937 gen( seed );
+        std::uniform_real_distribution<double> dist( -1.0, 1.0 );
+        Eigen::VectorXd out( n );
+        for( Eigen::Index k = 0; k < out.size(); k++ ) out( k ) = dist( gen );
+        return out;
+    }
+
+    struct FieldSample
+    {
+        Eigen::Vector2d x;
+        Eigen::Matrix2d parent_jacobian;
+        double h1;
+        Eigen::Vector2d hdiv;
+    };
+
+    // The geometry, an H1 field and the spatial (Piola) H(div) field at a parent point of an element.
+    FieldSample sampleFields( api::NavierStokesDiscretization& nsd,
+                              const Cell& element,
+                              const Eigen::Vector2d& parent,
+                              const Eigen::VectorXd& h1_coeffs,
+                              const Eigen::VectorXd& hdiv_coeffs )
+    {
+        const param::ParentPoint ppt( param::cubeDomain( 2 ), parent, { false, false, false, false } );
+        for( eval::SplineSpaceEvaluator* e : { &nsd.getH1(), &nsd.getHDIV(), &nsd.getL2(), &nsd.getGeometry() } )
+        {
+            e->localizeElement( element );
+            e->localizeParentPoint( ppt );
+        }
+        const auto local = [&element]( const eval::SplineSpaceEvaluator& e, const Eigen::VectorXd& coeffs ) {
+            const std::vector<FunctionId> conn = e.splineSpace().connectivity( element );
+            Eigen::VectorXd out( conn.size() );
+            for( size_t k = 0; k < conn.size(); k++ ) out( k ) = coeffs( conn.at( k ).id() );
+            return out;
+        };
+        const Eigen::MatrixXd& cpts = nsd.geometryControlPoints();
+        FieldSample out;
+        out.x = nsd.getGeometry().evaluateManifold( cpts );
+        out.parent_jacobian = nsd.getGeometry().evaluateParentToSpatialJacobian( cpts );
+        out.h1 = nsd.getH1().evaluateBasisValuesAtParentPoint().col( 0 ).dot( local( nsd.getH1(), h1_coeffs ) );
+        out.hdiv = eval::evaluateSpatialHDivBasisValues( nsd.getHDIV(), nsd.getGeometry(), cpts ).transpose() *
+                   local( nsd.getHDIV(), hdiv_coeffs );
+        return out;
+    }
+
+    // The leaf as elements() names it: its lowest dart.
+    Cell elementsCell( const CombinatorialMap& cmap, const Cell& leaf )
+    {
+        return Cell( Dart( lowestDartId( cmap, leaf ) ), 2 );
+    }
+
+    // Fragment coordinate xi in a leaf's parent coordinates: the side's normal coordinate, and xi embedded in
+    // the side's tangential coordinate.
+    Eigen::Vector2d fragmentParentPoint( const TraceMeshSide& side, const double xi )
+    {
+        Eigen::Vector2d out;
+        out( side.side.axis ) = side.side.lower ? 0.0 : 1.0;
+        out( tangentialAxes( 2, side.side.sideId() ).at( 0 ) ) =
+            embedTraceFragmentPoint( side.embedding, Eigen::VectorXd::Constant( 1, xi ) )( 0 );
+        return out;
+    }
+
+    // The geometry at parent ( 0.2, 0.7 ) of every leaf, by the dart elements() names it with, against F after
+    // the patch map at those fractions of the leaf's s and t spans.  Every symmetry of the square moves this
+    // point, so the parent axes must be the patch's s and t.
+    std::vector<std::string> parentFrameProblems( const std::string& prefix,
+                                                  api::NavierStokesHierarchicalMultiPatchDiscretization& nsd,
+                                                  const Layout& layout )
+    {
+        const auto& cmap = nsd.H1_ss.basisComplex().parametricAtlas().cmap();
+        const Eigen::VectorXd none =
+            Eigen::VectorXd::Zero( std::max( nsd.H1_ss.numFunctions(), nsd.HDIV_ss.numFunctions() ) );
+        std::vector<std::string> problems;
+        for( const MultiPatchLeafElementInfo& info : leafElementInfos( cmap ) )
+        {
+            if( info.leaf != elementsCell( cmap, info.leaf ) )
+                problems.push_back( prefix + describe( keyOf( info ) ) + " is not named by its lowest dart" );
+            const PatchLayout& patch = layout.patches.at( info.patch );
+            const std::vector<double> bs = levelBreaks( patch.breaks_s, info.level );
+            const std::vector<double> bt = levelBreaks( patch.breaks_t, info.level );
+            const size_t i = info.indices.at( 0 );
+            const size_t j = info.indices.at( 1 );
+            const Eigen::Vector2d expected = mapped( patch.phi,
+                                                     bs.at( i ) + 0.2 * ( bs.at( i + 1 ) - bs.at( i ) ),
+                                                     bt.at( j ) + 0.7 * ( bt.at( j + 1 ) - bt.at( j ) ) );
+            const Eigen::Vector2d actual = sampleFields( nsd, info.leaf, { 0.2, 0.7 }, none, none ).x;
+            if( not agree( actual, expected ) )
+                problems.push_back( prefix + describe( keyOf( info ) ) + " parent (0.2, 0.7) maps to " +
+                                    describe( actual ) + ", not " + describe( expected ) );
+        }
+        return problems;
+    }
+
+    // On every patch-interface fragment, at fragment points 0.2 and 0.7 (off the midpoint, which a reversal
+    // fixes): both leaves map to one point, and an H1 field's value and an H(div) field's normal flux agree.  The
+    // tangential H(div) component must jump somewhere and some flux be nonzero, or the check sees nothing.
+    std::vector<std::string> interfaceContinuityProblems( const std::string& prefix,
+                                                          api::NavierStokesHierarchicalMultiPatchDiscretization& nsd )
+    {
+        const auto& cmap = nsd.H1_ss.basisComplex().parametricAtlas().cmap();
+        const Eigen::VectorXd h1 = randomCoefficients( nsd.H1_ss.numFunctions(), 1 );
+        const Eigen::VectorXd hdiv = randomCoefficients( nsd.HDIV_ss.numFunctions(), 2 );
+        const std::vector<TraceMeshInterface> fragments = patchTraceMeshInterfaces( nsd.H1_ss );
+        std::vector<std::string> problems;
+        if( fragments.empty() ) problems.push_back( prefix + "no patch-interface fragments" );
+        size_t tangential_jumps = 0;
+        size_t nonzero_fluxes = 0;
+        for( size_t f = 0; f < fragments.size(); f++ )
+        {
+            const TraceMeshInterface& frag = fragments.at( f );
+            const Cell first = elementsCell( cmap, frag.first.element );
+            const Cell second = elementsCell( cmap, frag.second->element );
+            for( const double xi : { 0.2, 0.7 } )
+            {
+                const std::string where =
+                    prefix + "fragment " + std::to_string( f ) + " at " + std::to_string( xi ) + ": ";
+                const FieldSample a = sampleFields( nsd, first, fragmentParentPoint( frag.first, xi ), h1, hdiv );
+                const FieldSample b = sampleFields( nsd, second, fragmentParentPoint( *frag.second, xi ), h1, hdiv );
+                const Eigen::Vector2d tangent =
+                    a.parent_jacobian.col( tangentialAxes( 2, frag.first.side.sideId() ).at( 0 ) ).normalized();
+                const Eigen::Vector2d normal( tangent( 1 ), -tangent( 0 ) );
+                if( not agree( a.x, b.x ) )
+                    problems.push_back( where + "points " + describe( a.x ) + " and " + describe( b.x ) );
+                if( not agree( a.h1, b.h1 ) )
+                    problems.push_back( where + "H1 values " + std::to_string( a.h1 ) + " and " +
+                                        std::to_string( b.h1 ) );
+                if( not agree( normal.dot( a.hdiv ), normal.dot( b.hdiv ) ) )
+                    problems.push_back( where + "normal fluxes " + std::to_string( normal.dot( a.hdiv ) ) + " and " +
+                                        std::to_string( normal.dot( b.hdiv ) ) );
+                if( not agree( tangent.dot( a.hdiv ), tangent.dot( b.hdiv ) ) ) tangential_jumps++;
+                if( std::abs( normal.dot( a.hdiv ) ) > 1e-6 ) nonzero_fluxes++;
+            }
+        }
+        if( tangential_jumps == 0 ) problems.push_back( prefix + "no tangential H(div) jump: the check is blind" );
+        if( nonzero_fluxes == 0 ) problems.push_back( prefix + "every normal flux is zero: the check is blind" );
+        return problems;
+    }
+}
+
+TEST_CASE( "Multipatch parent frames: elements() darts, parent axes along the patch's s and t",
+           "[amr_queries][multipatch]" )
+{
+    checkEachFixture( []( const std::string& prefix, const Layout& layout, const size_t degree ) {
+        return parentFrameProblems( prefix, *build( layout, degree ), layout );
+    } );
+}
+
+TEST_CASE( "API evaluators across patch interfaces: one point, equal H1 value and H(div) normal flux",
+           "[amr_queries][multipatch]" )
+{
+    checkEachFixture( []( const std::string& prefix, const Layout& layout, const size_t degree ) {
+        return interfaceContinuityProblems( prefix, *build( layout, degree ) );
+    } );
+}
+
+// Step 10.8: interiorEdgeSegments and patchInterfaceEdgeSegments.
+namespace
+{
+    struct Leaf
+    {
+        size_t patch;
+        size_t level;
+        size_t i;
+        size_t j;
+    };
+
+    std::map<Dart::IndexType, Leaf> leavesByDart( const api::NavierStokesHierarchicalMultiPatchDiscretization& nsd )
+    {
+        std::map<Dart::IndexType, Leaf> out;
+        const auto& cmap = nsd.H1_ss.basisComplex().parametricAtlas().cmap();
+        for( const MultiPatchLeafElementInfo& info : leafElementInfos( cmap ) )
+            out[info.leaf.dart().id()] = { info.patch, info.level, info.indices.at( 0 ), info.indices.at( 1 ) };
+        return out;
+    }
+
+    std::map<Dart::IndexType, Leaf> leavesByDart( const api::NavierStokesHierarchicalDiscretization& nsd )
+    {
+        std::map<Dart::IndexType, Leaf> out;
+        for( const LeafElementInfo& info : leafElementInfos( nsd.H1_ss.basisComplex().parametricAtlas().cmap() ) )
+            out[info.leaf.dart().id()] = { 0, info.level, info.indices.at( 0 ), info.indices.at( 1 ) };
+        return out;
+    }
+
+    // From the layout alone: the leaf's side lies on its patch's side and that side is not glued.
+    bool onOpenBoundary( const Layout& layout, const Leaf& leaf, const size_t axis, const bool lower )
+    {
+        const PatchLayout& patch = layout.patches.at( leaf.patch );
+        const size_t n = levelBreaks( axis == 0 ? patch.breaks_s : patch.breaks_t, leaf.level ).size() - 1;
+        if( ( axis == 0 ? leaf.i : leaf.j ) != ( lower ? 0 : n - 1 ) ) return false;
+        const PatchSide side =
+            axis == 0 ? ( lower ? PatchSide::S0 : PatchSide::S1 ) : ( lower ? PatchSide::T0 : PatchSide::T1 );
+        for( const auto& [a, b] : layout.gluing )
+            if( ( a.patch == leaf.patch and a.side == side ) or ( b.patch == leaf.patch and b.side == side ) )
+                return false;
+        return true;
+    }
+
+    struct SegmentEnd
+    {
+        size_t axis;
+        bool lower;
+        double from;
+        double to;
+    };
+
+    // The element side a segment's two parent points lie on, and the tangential interval; nullopt if malformed.
+    std::optional<SegmentEnd> segmentEnd( const Eigen::Vector2d& start, const Eigen::Vector2d& end )
+    {
+        for( const size_t axis : { size_t{ 0 }, size_t{ 1 } } )
+        {
+            const size_t t = 1 - axis;
+            if( start( axis ) == end( axis ) and ( start( axis ) == 0.0 or start( axis ) == 1.0 ) and
+                std::abs( end( t ) - start( t ) ) > 1e-12 and std::min( start( t ), end( t ) ) >= 0.0 and
+                std::max( start( t ), end( t ) ) <= 1.0 )
+                return SegmentEnd{ axis, start( axis ) == 0.0, std::min( start( t ), end( t ) ),
+                                   std::max( start( t ), end( t ) ) };
+        }
+        return std::nullopt;
+    }
+
+    // segments[ 0, n_same_patch ) join leaves of one patch, the rest leaves of two.  Oracles, all from the layout
+    // and evaluation: every dart is an elements() dart; same-patch segments put first at normal coordinate 1 and
+    // second at 0; each leaf side is tiled exactly once by its segments, and an open boundary side not at all;
+    // at q = 0, 0.2, 0.7, 1 both ends are one point with equal H1 value and H(div) normal flux.
+    std::vector<std::string> segmentProblems( const std::string& prefix,
+                                              api::NavierStokesDiscretization& nsd,
+                                              const Layout& layout,
+                                              const std::map<Dart::IndexType, Leaf>& leaves,
+                                              const std::vector<api::EdgeSegment>& segments,
+                                              const size_t n_same_patch )
+    {
+        std::vector<std::string> problems;
+        std::set<Dart::IndexType> element_darts;
+        iterateCellsWhile( nsd.getH1().splineSpace().basisComplex().parametricAtlas().cmap(), 2, [&]( const Cell& c ) {
+            element_darts.insert( c.dart().id() );
+            return true;
+        } );
+        std::set<Dart::IndexType> leaf_darts;
+        for( const auto& [d, leaf] : leaves ) leaf_darts.insert( d );
+        if( leaf_darts != element_darts ) problems.push_back( prefix + "leaf darts are not the elements() darts" );
+
+        const Eigen::VectorXd h1 = randomCoefficients( nsd.getH1().splineSpace().numFunctions(), 3 );
+        const Eigen::VectorXd hdiv = randomCoefficients( nsd.getHDIV().splineSpace().numFunctions(), 4 );
+        std::map<std::tuple<Dart::IndexType, size_t, bool>, std::vector<std::pair<double, double>>> tiles;
+        size_t tangential_jumps = 0;
+        size_t nonzero_fluxes = 0;
+        for( size_t k = 0; k < segments.size(); k++ )
+        {
+            const api::EdgeSegment& s = segments.at( k );
+            const std::string where = prefix + "segment " + std::to_string( k ) + ": ";
+            const Dart::IndexType a = s.first.dart().id();
+            const Dart::IndexType b = s.second.dart().id();
+            if( not element_darts.contains( a ) or not element_darts.contains( b ) or a == b )
+            {
+                problems.push_back( where + "darts " + std::to_string( a ) + ", " + std::to_string( b ) );
+                continue;
+            }
+            const std::optional<SegmentEnd> ea = segmentEnd( s.first_start, s.first_end );
+            const std::optional<SegmentEnd> eb = segmentEnd( s.second_start, s.second_end );
+            if( not ea or not eb )
+            {
+                problems.push_back( where + "not on an element side" );
+                continue;
+            }
+            tiles[{ a, ea->axis, ea->lower }].emplace_back( ea->from, ea->to );
+            tiles[{ b, eb->axis, eb->lower }].emplace_back( eb->from, eb->to );
+            const bool same_patch = leaves.at( a ).patch == leaves.at( b ).patch;
+            if( same_patch != ( k < n_same_patch ) ) problems.push_back( where + "patches of its leaves" );
+            if( k < n_same_patch and ( ea->lower or not eb->lower or ea->axis != eb->axis ) )
+                problems.push_back( where + "first is not the lower element at normal coordinate 1" );
+
+            for( const double q : { 0.0, 0.2, 0.7, 1.0 } )
+            {
+                const std::string at = where + "q = " + std::to_string( q ) + ": ";
+                const FieldSample u =
+                    sampleFields( nsd, s.first, s.first_start + q * ( s.first_end - s.first_start ), h1, hdiv );
+                const FieldSample w =
+                    sampleFields( nsd, s.second, s.second_start + q * ( s.second_end - s.second_start ), h1, hdiv );
+                const Eigen::Vector2d tangent = ( u.parent_jacobian * ( s.first_end - s.first_start ) ).normalized();
+                const Eigen::Vector2d normal( tangent( 1 ), -tangent( 0 ) );
+                if( not agree( u.x, w.x ) )
+                    problems.push_back( at + "points " + describe( u.x ) + ", " + describe( w.x ) );
+                if( not agree( u.h1, w.h1 ) ) problems.push_back( at + "H1 values differ" );
+                if( not agree( normal.dot( u.hdiv ), normal.dot( w.hdiv ) ) )
+                    problems.push_back( at + "normal fluxes " + std::to_string( normal.dot( u.hdiv ) ) + ", " +
+                                        std::to_string( normal.dot( w.hdiv ) ) );
+                if( not agree( tangent.dot( u.hdiv ), tangent.dot( w.hdiv ) ) ) tangential_jumps++;
+                if( std::abs( normal.dot( u.hdiv ) ) > 1e-6 ) nonzero_fluxes++;
+            }
+        }
+        if( segments.size() > n_same_patch and tangential_jumps == 0 )
+            problems.push_back( prefix + "no tangential H(div) jump: the flux check is blind" );
+        if( nonzero_fluxes == 0 ) problems.push_back( prefix + "every normal flux is zero: the check is blind" );
+
+        for( const auto& [d, leaf] : leaves )
+            for( const size_t axis : { size_t{ 0 }, size_t{ 1 } } )
+                for( const bool lower : { true, false } )
+                {
+                    std::vector<std::pair<double, double>> pieces = tiles[{ d, axis, lower }];
+                    std::sort( pieces.begin(), pieces.end() );
+                    bool tiled = not pieces.empty() and pieces.front().first == 0.0 and pieces.back().second == 1.0;
+                    for( size_t k = 1; k < pieces.size(); k++ )
+                        tiled = tiled and std::abs( pieces.at( k ).first - pieces.at( k - 1 ).second ) <= 1e-12;
+                    const bool open = onOpenBoundary( layout, leaf, axis, lower );
+                    if( open ? not pieces.empty() : not tiled )
+                        problems.push_back( prefix + "leaf " +
+                                            describe( Index{ leaf.patch, leaf.level, leaf.i, leaf.j } ) + " side " +
+                                            std::to_string( axis ) + ( lower ? " lower" : " upper" ) +
+                                            ( open ? ": open boundary has segments" : ": not tiled once" ) );
+                }
+        return problems;
+    }
+
+    bool sameSegment( const api::EdgeSegment& a, const api::EdgeSegment& b )
+    {
+        return a.first == b.first and a.second == b.second and a.first_start == b.first_start and
+               a.first_end == b.first_end and a.second_start == b.second_start and a.second_end == b.second_end;
+    }
+
+    // Patch p of the layout alone, with its marks, as a single patch discretization.
+    std::pair<Layout, std::unique_ptr<api::NavierStokesHierarchicalDiscretization>>
+        singlePatch( const Layout& layout, const size_t p, const size_t degree )
+    {
+        Layout one{ layout.name + ", patch " + std::to_string( p ) + " alone", { layout.patches.at( p ) }, {}, {} };
+        std::vector<std::vector<std::pair<size_t, size_t>>> marks;
+        for( const auto& level : layout.marks )
+        {
+            marks.emplace_back();
+            one.marks.emplace_back();
+            for( const auto& [q, i, j] : level )
+                if( q == p )
+                {
+                    marks.back().emplace_back( i, j );
+                    one.marks.back().push_back( { 0, i, j } );
+                }
+        }
+        while( not marks.empty() and marks.back().empty() )
+        {
+            marks.pop_back();
+            one.marks.pop_back();
+        }
+        const api::PatchGeometry g = patchGeometry( layout.patches.at( p ), degree );
+        return { one,
+                 std::make_unique<api::NavierStokesHierarchicalDiscretization>(
+                     g.kv_s, g.kv_t, degree, degree, g.control_points, marks ) };
+    }
+}
+
+TEST_CASE( "Multipatch interiorEdgeSegments: one point, equal H1 value and normal flux, each leaf side tiled once",
+           "[amr_queries][multipatch]" )
+{
+    checkEachFixture( []( const std::string& prefix, const Layout& layout, const size_t degree ) {
+        const auto nsd = build( layout, degree );
+        const std::vector<api::EdgeSegment> segments = api::interiorEdgeSegments( *nsd );
+        const std::vector<api::EdgeSegment> interface = api::patchInterfaceEdgeSegments( *nsd );
+        std::vector<std::string> problems;
+        if( interface.empty() or interface.size() > segments.size() )
+            return std::vector<std::string>{ prefix + std::to_string( interface.size() ) + " interface segments of " +
+                                             std::to_string( segments.size() ) };
+        const size_t n_same_patch = segments.size() - interface.size();
+        for( size_t k = 0; k < interface.size(); k++ )
+            if( not sameSegment( segments.at( n_same_patch + k ), interface.at( k ) ) )
+                problems.push_back( prefix + "interface segment " + std::to_string( k ) + " is not in the tail" );
+        const auto more = segmentProblems( prefix, *nsd, layout, leavesByDart( *nsd ), segments, n_same_patch );
+        problems.insert( problems.end(), more.begin(), more.end() );
+        return problems;
+    } );
+}
+
+TEST_CASE( "Single patch interiorEdgeSegments: one point, equal H1 value and normal flux, each leaf side tiled once",
+           "[amr_queries][multipatch]" )
+{
+    for( const Layout& layout : layouts )
+        for( size_t p = 0; p < layout.patches.size(); p++ )
+            for( const size_t degree : fixture_degrees )
+            {
+                const std::string prefix =
+                    layout.name + ", patch " + std::to_string( p ) + ", degree " + std::to_string( degree ) + ": ";
+                std::vector<std::string> problems;
+                try
+                {
+                    auto [one, nsd] = singlePatch( layout, p, degree );
+                    const std::vector<api::EdgeSegment> segments = api::interiorEdgeSegments( *nsd );
+                    problems = segmentProblems( prefix, *nsd, one, leavesByDart( *nsd ), segments, segments.size() );
+                }
+                catch( const std::exception& e )
+                {
+                    problems = { prefix + "throws: " + e.what() };
+                }
+                INFO( join( problems ) );
+                CHECK( problems.empty() );
+            }
+}
+
+// Step 10.8 increment 3: boundary queries by ( patch, side ).
+namespace
+{
+    const std::array<PatchSide, 4> all_sides = { PatchSide::S0, PatchSide::S1, PatchSide::T0, PatchSide::T1 };
+
+    std::string describe( const PatchSide side )
+    {
+        return std::array<std::string, 4>{ "S0", "S1", "T0", "T1" }.at( static_cast<size_t>( side ) );
+    }
+
+    bool glued( const Layout& layout, const size_t patch, const PatchSide side )
+    {
+        for( const auto& [a, b] : layout.gluing )
+            if( ( a.patch == patch and a.side == side ) or ( b.patch == patch and b.side == side ) ) return true;
+        return false;
+    }
+
+    struct BoundaryQuery
+    {
+        std::vector<Edge> edges;
+        std::vector<Dart::IndexType> darts;
+        std::vector<size_t> functions;
+    };
+
+    // |flux| / ( the largest |flux| at the point ) below zero_flux_ratio is zero, above nonzero_flux_ratio is
+    // not; between, or nonfinite, is a problem.
+    constexpr double zero_flux_ratio = 1e-12;
+    constexpr double nonzero_flux_ratio = 1e-6;
+
+    // For each unglued side of each patch, from the layout and evaluation alone: the edges' faces are the leaves
+    // whose side lies on it, each once; both vertices of each edge, at the atlas's parent points, map through the
+    // geometry to the patch map at that leaf corner, and the corners are the leaf's two on that side; the darts
+    // are those leaves' elements() darts; the functions, ascending, are those with nonzero spatial normal flux at
+    // one of five points on one such leaf side.
+    template <typename Query>
+    std::vector<std::string> boundaryQueryProblems( const std::string& prefix,
+                                                    api::NavierStokesDiscretization& nsd,
+                                                    const Layout& layout,
+                                                    const std::map<Dart::IndexType, Leaf>& leaves,
+                                                    const Query& query )
+    {
+        const param::ParametricAtlas& atlas = nsd.getH1().splineSpace().basisComplex().parametricAtlas();
+        const CombinatorialMap& cmap = atlas.cmap();
+        const Eigen::MatrixXd& cpts = nsd.geometryControlPoints();
+        eval::SplineSpaceEvaluator& geom = nsd.getGeometry();
+        eval::SplineSpaceEvaluator& hdiv = nsd.getHDIV();
+        std::vector<std::string> problems;
+        size_t zero_fluxes = 0;
+        for( size_t p = 0; p < layout.patches.size(); p++ )
+            for( const PatchSide side : all_sides )
+            {
+                if( glued( layout, p, side ) ) continue;
+                const std::string where = prefix + "patch " + std::to_string( p ) + " " + describe( side ) + ": ";
+                const size_t axis = side == PatchSide::S0 or side == PatchSide::S1 ? 0 : 1;
+                const size_t tan = 1 - axis;
+                const bool lower = side == PatchSide::S0 or side == PatchSide::T0;
+                const double normal_coord = lower ? 0.0 : 1.0;
+                // A throw fails this side alone.
+                try
+                {
+                    const BoundaryQuery q = query( p, side );
+
+                    std::vector<Dart::IndexType> expected;
+                    for( const auto& [d, leaf] : leaves )
+                        if( leaf.patch == p and onOpenBoundary( layout, leaf, axis, lower ) ) expected.push_back( d );
+                    if( expected.empty() ) problems.push_back( where + "no leaves on the side: the check is blind" );
+
+                    std::vector<Dart::IndexType> faces;
+                    for( const Edge& e : q.edges )
+                    {
+                        const Dart::IndexType d = lowestDartId( cmap, Face( e.dart() ) );
+                        faces.push_back( d );
+                        const std::string at = where + "edge " + std::to_string( e.dart().id() ) + ": ";
+                        if( not leaves.contains( d ) )
+                        {
+                            problems.push_back( at + "on no leaf" );
+                            continue;
+                        }
+                        const Leaf& leaf = leaves.at( d );
+                        const PatchLayout& patch = layout.patches.at( leaf.patch );
+                        const std::vector<double> bs = levelBreaks( patch.breaks_s, leaf.level );
+                        const std::vector<double> bt = levelBreaks( patch.breaks_t, leaf.level );
+                        geom.localizeElement( Cell( Dart( d ), 2 ) );
+                        std::vector<double> tangential;
+                        for( const Dart& v : { e.dart(), phi( cmap, 1, e.dart() ).value() } )
+                        {
+                            const param::ParentPoint ppt = atlas.parentPoint( Vertex( v ) );
+                            const double u = ppt.mPoint( 0 );
+                            const double w = ppt.mPoint( 1 );
+                            geom.localizeParentPoint( ppt );
+                            const Eigen::Vector2d x = geom.evaluateManifold( cpts );
+                            const Eigen::Vector2d at_corner =
+                                mapped( patch.phi,
+                                        bs.at( leaf.i ) + u * ( bs.at( leaf.i + 1 ) - bs.at( leaf.i ) ),
+                                        bt.at( leaf.j ) + w * ( bt.at( leaf.j + 1 ) - bt.at( leaf.j ) ) );
+                            if( not agree( x, at_corner ) )
+                                problems.push_back( at + "vertex maps to " + describe( x ) + ", not " +
+                                                    describe( at_corner ) );
+                            if( ppt.mPoint( axis ) != normal_coord or
+                                ( ppt.mPoint( tan ) != 0.0 and ppt.mPoint( tan ) != 1.0 ) )
+                                problems.push_back( at + "vertex " + describe( Eigen::Vector2d( u, w ) ) +
+                                                    " is not a corner on the side" );
+                            tangential.push_back( ppt.mPoint( tan ) );
+                        }
+                        if( tangential.at( 0 ) == tangential.at( 1 ) ) problems.push_back( at + "degenerate" );
+                    }
+                    std::vector<Dart::IndexType> sorted_faces = faces;
+                    std::ranges::sort( sorted_faces );
+                    if( sorted_faces != expected ) problems.push_back( where + "edge faces are not the side's leaves" );
+                    std::vector<Dart::IndexType> sorted_darts = q.darts;
+                    std::ranges::sort( sorted_darts );
+                    if( sorted_darts != expected ) problems.push_back( where + "darts are not the side's leaves" );
+
+                    std::set<size_t> nonzero;
+                    for( const Dart::IndexType d : expected )
+                    {
+                        const Cell element( Dart( d ), 2 );
+                        const std::vector<FunctionId> conn = hdiv.splineSpace().connectivity( element );
+                        geom.localizeElement( element );
+                        hdiv.localizeElement( element );
+                        for( const double xi : { 0.07, 0.3, 0.5, 0.71, 0.93 } )
+                        {
+                            Eigen::Vector2d pt;
+                            pt( axis ) = normal_coord;
+                            pt( tan ) = xi;
+                            const param::ParentPoint ppt( param::cubeDomain( 2 ), pt, { false, false, false, false } );
+                            geom.localizeParentPoint( ppt );
+                            hdiv.localizeParentPoint( ppt );
+                            const Eigen::Vector2d tangent =
+                                geom.evaluateParentToSpatialJacobian( cpts ).col( tan ).normalized();
+                            const Eigen::VectorXd flux = eval::evaluateSpatialHDivBasisValues( hdiv, geom, cpts ) *
+                                                         Eigen::Vector2d( tangent( 1 ), -tangent( 0 ) );
+                            const double largest = flux.cwiseAbs().maxCoeff();
+                            if( not flux.allFinite() or not tangent.allFinite() or not( largest > 0.0 ) )
+                            {
+                                problems.push_back( where + "nonfinite or zero fluxes at " + describe( pt ) );
+                                continue;
+                            }
+                            for( Eigen::Index k = 0; k < flux.size(); k++ )
+                            {
+                                const double ratio = std::abs( flux( k ) ) / largest;
+                                if( ratio > nonzero_flux_ratio )
+                                    nonzero.insert( conn.at( k ).id() );
+                                else if( ratio < zero_flux_ratio )
+                                    zero_fluxes++;
+                                else
+                                    problems.push_back( where + "flux ratio " + std::to_string( ratio ) + " at " +
+                                                        describe( pt ) + " is neither zero nor not" );
+                            }
+                        }
+                    }
+                    if( q.functions != std::vector<size_t>( nonzero.begin(), nonzero.end() ) )
+                        problems.push_back( where + std::to_string( q.functions.size() ) + " functions, " +
+                                            std::to_string( nonzero.size() ) + " with nonzero normal flux" );
+                    if( nonzero.empty() ) problems.push_back( where + "no nonzero normal flux: the check is blind" );
+                }
+                catch( const std::exception& e )
+                {
+                    problems.push_back( where + "throws: " + e.what() );
+                }
+            }
+        if( zero_fluxes == 0 ) problems.push_back( prefix + "no zero normal flux: the check is blind" );
+        return problems;
+    }
+
+    // The single patch tensor-product discretization of patch p, unrefined, and its elements' ( i, j ) from
+    // their centers' positions.
+    std::pair<Layout, std::unique_ptr<api::NavierStokesTPDiscretization>>
+        tensorProductPatch( const Layout& layout, const size_t p, const size_t degree )
+    {
+        const api::PatchGeometry g = patchGeometry( layout.patches.at( p ), degree );
+        return { Layout{ layout.name + ", patch " + std::to_string( p ) + " tensor product",
+                         { layout.patches.at( p ) },
+                         {},
+                         {} },
+                 std::make_unique<api::NavierStokesTPDiscretization>(
+                     g.kv_s, g.kv_t, degree, degree, g.control_points ) };
+    }
+
+    std::map<Dart::IndexType, Leaf> leavesByCenter( api::NavierStokesTPDiscretization& nsd, const PatchLayout& patch )
+    {
+        const CombinatorialMap& cmap = nsd.H1_ss.basisComplex().parametricAtlas().cmap();
+        const Eigen::VectorXd none =
+            Eigen::VectorXd::Zero( std::max( nsd.H1_ss.numFunctions(), nsd.HDIV_ss.numFunctions() ) );
+        std::map<Dart::IndexType, Leaf> out;
+        iterateCellsWhile( cmap, 2, [&]( const Cell& c ) {
+            const Eigen::Vector2d x = sampleFields( nsd, c, { 0.5, 0.5 }, none, none ).x;
+            for( size_t i = 0; i + 1 < patch.breaks_s.size(); i++ )
+                for( size_t j = 0; j + 1 < patch.breaks_t.size(); j++ )
+                    if( agree( x,
+                               mapped( patch.phi,
+                                       0.5 * ( patch.breaks_s.at( i ) + patch.breaks_s.at( i + 1 ) ),
+                                       0.5 * ( patch.breaks_t.at( j ) + patch.breaks_t.at( j + 1 ) ) ) ) )
+                        out[lowestDartId( cmap, c )] = { 0, 0, i, j };
+            return true;
+        } );
+        return out;
+    }
+
+    template <typename F>
+    void checkEachSinglePatch( const F& problems_of )
+    {
+        for( const Layout& layout : layouts )
+            for( size_t p = 0; p < layout.patches.size(); p++ )
+                for( const size_t degree : fixture_degrees )
+                {
+                    const std::string prefix =
+                        layout.name + ", patch " + std::to_string( p ) + ", degree " + std::to_string( degree ) + ": ";
+                    std::vector<std::string> problems;
+                    try
+                    {
+                        problems = problems_of( prefix, layout, p, degree );
+                    }
+                    catch( const std::exception& e )
+                    {
+                        problems = { prefix + "throws: " + e.what() };
+                    }
+                    INFO( join( problems ) );
+                    CHECK( problems.empty() );
+                }
+    }
+}
+
+TEST_CASE( "Multipatch boundary queries by patch and unglued side: the side's leaves, edges and normal functions",
+           "[amr_queries][multipatch]" )
+{
+    checkEachFixture( []( const std::string& prefix, const Layout& layout, const size_t degree ) {
+        const auto nsd = build( layout, degree );
+        std::vector<std::string> problems;
+        std::vector<std::pair<size_t, PatchSide>> expected_sides;
+        for( size_t p = 0; p < layout.patches.size(); p++ )
+            for( const PatchSide side : all_sides )
+                if( not glued( layout, p, side ) ) expected_sides.emplace_back( p, side );
+        std::vector<std::pair<size_t, PatchSide>> sides;
+        for( const api::PatchSideRef& ref : api::boundaryPatchSides( *nsd ) ) sides.emplace_back( ref.patch, ref.side );
+        if( sides != expected_sides ) problems.push_back( prefix + "boundaryPatchSides is not the unglued sides" );
+        const auto more = boundaryQueryProblems(
+            prefix, *nsd, layout, leavesByDart( *nsd ), [&]( const size_t p, const PatchSide side ) {
+                return BoundaryQuery{ api::patchSideEdges( *nsd, { p, side } ),
+                                      api::patchSideElementDarts( *nsd, { p, side } ),
+                                      api::patchSidePerpendicularHDivFunctions( *nsd, { p, side } ) };
+            } );
+        problems.insert( problems.end(), more.begin(), more.end() );
+        return problems;
+    } );
+}
+
+TEST_CASE( "Single patch hierarchical boundary queries: the side's leaves, edges and normal functions",
+           "[amr_queries][multipatch]" )
+{
+    checkEachSinglePatch( []( const std::string& prefix, const Layout& layout, const size_t p, const size_t degree ) {
+        auto [one, nsd] = singlePatch( layout, p, degree );
+        const auto& cmap = nsd->H1_ss.basisComplex().parametricAtlas().cmap();
+        return boundaryQueryProblems(
+            prefix, *nsd, one, leavesByDart( *nsd ), [&]( const size_t, const PatchSide side ) {
+                return BoundaryQuery{ api::patchSideEdges( cmap, side ),
+                                      api::patchSideElementDarts( cmap, side ),
+                                      api::patchSidePerpendicularHDivFunctions( nsd->HDIV_ss, side ) };
+            } );
+    } );
+}
+
+TEST_CASE( "Single patch tensor-product boundary queries: the side's elements, edges and normal functions",
+           "[amr_queries][multipatch]" )
+{
+    checkEachSinglePatch( []( const std::string& prefix, const Layout& layout, const size_t p, const size_t degree ) {
+        auto [one, nsd] = tensorProductPatch( layout, p, degree );
+        const auto& cmap = nsd->H1_ss.basisComplex().parametricAtlas().cmap();
+        const std::map<Dart::IndexType, Leaf> leaves = leavesByCenter( *nsd, one.patches.front() );
+        const size_t n_elements = ( one.patches.front().breaks_s.size() - 1 ) *
+                                  ( one.patches.front().breaks_t.size() - 1 );
+        if( leaves.size() != n_elements or cellCount( cmap, 2 ) != n_elements )
+            return std::vector<std::string>{ prefix + "elements not found by their centers" };
+        return boundaryQueryProblems( prefix, *nsd, one, leaves, [&]( const size_t, const PatchSide side ) {
+            return BoundaryQuery{ api::patchSideEdges( cmap, side ),
+                                  api::patchSideElementDarts( cmap, side ),
+                                  api::patchSidePerpendicularHDivFunctions( nsd->HDIV_ss, side ) };
+        } );
+    } );
+}
+
+TEST_CASE( "Boundary queries refuse an unknown side, a glued side, and a patch outside the discretization",
+           "[amr_queries][multipatch]" )
+{
+    const PatchSide unknown = static_cast<PatchSide>( 7 );
+    for( const Layout& layout : layouts )
+    {
+        INFO( layout.name );
+        const auto nsd = build( layout, 2 );
+        const size_t n_patches = layout.patches.size();
+        std::vector<api::PatchSideRef> refused = { { 0, unknown }, layout.gluing.front().first,
+                                                   layout.gluing.front().second };
+        for( const api::PatchSideRef& ref : refused )
+        {
+            CHECK_THROWS_AS( api::patchSideEdges( *nsd, ref ), std::invalid_argument );
+            CHECK_THROWS_AS( api::patchSideElementDarts( *nsd, ref ), std::invalid_argument );
+            CHECK_THROWS_AS( api::patchSidePerpendicularHDivFunctions( *nsd, ref ), std::invalid_argument );
+        }
+        CHECK( contains( refusal<std::invalid_argument>( [&] { api::patchSideEdges( *nsd, refused.at( 1 ) ); } ),
+                         "glued" ) );
+        for( const api::PatchSideRef& ref : { api::PatchSideRef{ n_patches, PatchSide::S0 },
+                                              api::PatchSideRef{ n_patches, unknown } } )
+        {
+            CHECK_THROWS_AS( api::patchSideEdges( *nsd, ref ), std::out_of_range );
+            CHECK_THROWS_AS( api::patchSideElementDarts( *nsd, ref ), std::out_of_range );
+            CHECK_THROWS_AS( api::patchSidePerpendicularHDivFunctions( *nsd, ref ), std::out_of_range );
+        }
+    }
+    auto [one, hier] = singlePatch( side_by_side, 0, 2 );
+    auto [tp_layout, tp] = tensorProductPatch( side_by_side, 0, 2 );
+    CHECK_THROWS_AS( api::patchSidePerpendicularHDivFunctions( hier->HDIV_ss, unknown ), std::invalid_argument );
+    CHECK_THROWS_AS( api::patchSidePerpendicularHDivFunctions( tp->HDIV_ss, unknown ), std::invalid_argument );
+    CHECK_NOTHROW( api::patchSidePerpendicularHDivFunctions( hier->HDIV_ss, PatchSide::T1 ) );
+    CHECK_NOTHROW( api::patchSidePerpendicularHDivFunctions( tp->HDIV_ss, PatchSide::T1 ) );
 }

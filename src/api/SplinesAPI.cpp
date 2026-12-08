@@ -193,6 +193,22 @@ PYBIND11_MODULE( splines, m )
             "Alias for evaluateBasisFirstDerivativesWrtParentCoordinates. Derivatives are taken with respect to parent "
             "(element-local) coordinates." );
 
+    const auto edge_segment_dicts = []( const std::vector<api::EdgeSegment>& segments ) {
+        py::list out;
+        for( const api::EdgeSegment& s : segments )
+        {
+            py::dict segment;
+            segment["first"] = s.first;
+            segment["second"] = s.second;
+            segment["first_start"] = s.first_start;
+            segment["first_end"] = s.first_end;
+            segment["second_start"] = s.second_start;
+            segment["second_end"] = s.second_end;
+            out.append( segment );
+        }
+        return out;
+    };
+
     const auto localize_parent_point = []( api::NavierStokesDiscretization& nsd, const Eigen::Vector2d& pt ) {
         const param::ParentPoint ppt( param::cubeDomain( 2 ), pt, { false, false, false, false } );
         nsd.getH1().localizeParentPoint( ppt );
@@ -281,88 +297,14 @@ PYBIND11_MODULE( splines, m )
         // traction_jump
         .def(
             "interiorEdgeSegments",
-            []( const api::NavierStokesDiscretization& nsd ) {
-                if( dynamic_cast<const api::NavierStokesHierarchicalMultiPatchDiscretization*>( &nsd ) != nullptr )
-                {
-                    py::set_error( PyExc_NotImplementedError,
-                                   "interiorEdgeSegments compares parametric coordinates as if all patches shared one "
-                                   "chart; it is not implemented for multipatch discretizations." );
-                    throw py::error_already_set();
-                }
-                const param::ParametricAtlas& atlas =
-                    nsd.getH1().splineSpace().basisComplex().parametricAtlas();
-
-                std::vector<topology::Face> elements;
-                iterateCellsWhile( atlas.cmap(), 2, [&elements]( const topology::Face& f ) {
-                    elements.push_back( f );
-                    return true;
-                } );
-
-                py::list segments;
-                constexpr double tol = 1e-12;
-                for( size_t i = 0; i < elements.size(); i++ )
-                {
-                    const Eigen::Vector2d first_start = atlas.parametricStarts( elements.at( i ) ).head<2>();
-                    const Eigen::Vector2d first_length = atlas.parametricLengths( elements.at( i ) ).head<2>();
-                    const Eigen::Vector2d first_stop = first_start + first_length;
-
-                    for( size_t j = i + 1; j < elements.size(); j++ )
-                    {
-                        const Eigen::Vector2d second_start = atlas.parametricStarts( elements.at( j ) ).head<2>();
-                        const Eigen::Vector2d second_length = atlas.parametricLengths( elements.at( j ) ).head<2>();
-                        const Eigen::Vector2d second_stop = second_start + second_length;
-
-                        for( size_t normal_axis = 0; normal_axis < 2; normal_axis++ )
-                        {
-                            const size_t tangent_axis = 1 - normal_axis;
-                            const bool first_is_lower =
-                                std::abs( first_stop( normal_axis ) - second_start( normal_axis ) ) < tol;
-                            const bool second_is_lower =
-                                std::abs( second_stop( normal_axis ) - first_start( normal_axis ) ) < tol;
-                            if( not first_is_lower and not second_is_lower ) continue;
-
-                            const double overlap_start =
-                                std::max( first_start( tangent_axis ), second_start( tangent_axis ) );
-                            const double overlap_stop =
-                                std::min( first_stop( tangent_axis ), second_stop( tangent_axis ) );
-                            if( overlap_stop - overlap_start <= tol ) continue;
-
-                            const topology::Face& lower = first_is_lower ? elements.at( i ) : elements.at( j );
-                            const topology::Face& upper = first_is_lower ? elements.at( j ) : elements.at( i );
-                            const Eigen::Vector2d& lower_start = first_is_lower ? first_start : second_start;
-                            const Eigen::Vector2d& lower_length = first_is_lower ? first_length : second_length;
-                            const Eigen::Vector2d& upper_start = first_is_lower ? second_start : first_start;
-                            const Eigen::Vector2d& upper_length = first_is_lower ? second_length : first_length;
-
-                            Eigen::Vector2d lower_point_start = Eigen::Vector2d::Zero();
-                            Eigen::Vector2d lower_point_stop = Eigen::Vector2d::Zero();
-                            Eigen::Vector2d upper_point_start = Eigen::Vector2d::Zero();
-                            Eigen::Vector2d upper_point_stop = Eigen::Vector2d::Zero();
-                            lower_point_start( normal_axis ) = lower_point_stop( normal_axis ) = 1.0;
-                            lower_point_start( tangent_axis ) =
-                                ( overlap_start - lower_start( tangent_axis ) ) / lower_length( tangent_axis );
-                            lower_point_stop( tangent_axis ) =
-                                ( overlap_stop - lower_start( tangent_axis ) ) / lower_length( tangent_axis );
-                            upper_point_start( tangent_axis ) =
-                                ( overlap_start - upper_start( tangent_axis ) ) / upper_length( tangent_axis );
-                            upper_point_stop( tangent_axis ) =
-                                ( overlap_stop - upper_start( tangent_axis ) ) / upper_length( tangent_axis );
-
-                            py::dict segment;
-                            segment["first"] = lower;
-                            segment["second"] = upper;
-                            segment["first_start"] = lower_point_start;
-                            segment["first_end"] = lower_point_stop;
-                            segment["second_start"] = upper_point_start;
-                            segment["second_end"] = upper_point_stop;
-                            segments.append( segment );
-                        }
-                    }
-                }
-                return segments;
+            [edge_segment_dicts]( const api::NavierStokesDiscretization& nsd ) {
+                return edge_segment_dicts( api::interiorEdgeSegments( nsd ) );
             },
-            "Returns every active interior edge segment, its two elements, and its element-local endpoints. Raises "
-            "NotImplementedError for a multipatch discretization." )
+            "Returns every interior edge segment once, as a dict of its two elements (first, second) and the "
+            "element parent coordinates of its ends (first_start, first_end, second_start, second_end): for q in "
+            "[0, 1], the points at q along first and along second are one physical point. Within a patch, first is "
+            "the lower element along the edge normal, at normal coordinate 1. A multipatch discretization lists its "
+            "patch-interface segments last; see patchInterfaceEdgeSegments." )
         .def(
             "localizeElement",
             []( api::NavierStokesDiscretization& nsd, const topology::Face& elem ) {
@@ -471,7 +413,9 @@ PYBIND11_MODULE( splines, m )
               "Create a B-spline discretization for Navier Stokes problems, consisting of an H1 spline space with the "
               "given knot vectors, an HDiv spline space taking the H1 space as its primal basis, and an L2 spline "
               "space, which has reduced degree from H1 in both directions. The geometry is defined by the H1 space and "
-              "the provided control points.",
+              "the provided control points."
+              " Raises ValueError unless det( dx/ds ) is positive and finite at ( degree + 1 )^2 interior points of "
+              "every level 0 element; a geometry whose dx/ds is not square is not checked.",
               "knot_vec_s"_a,
               "knot_vec_t"_a,
               "degree_s"_a,
@@ -510,35 +454,10 @@ PYBIND11_MODULE( splines, m )
         .def(
             "boundaryPerpendicularHDivFuncs",
             []( const api::NavierStokesTPDiscretization& nsd, const api::PatchSide& side ) {
-                const auto& component_bases = nsd.HDIV_ss.scalarTPBases();
-                const bool is_S = side == api::PatchSide::S0 or side == api::PatchSide::S1;
-
-                const util::IndexVec lengths = getTPLengths( is_S ? *component_bases.at( 0 ) : *component_bases.at( 1 ) );
-
-                const auto iter_dir =
-                    [&lengths]( const api::PatchSide& side ) -> SmallVector<std::variant<bool, size_t>, 3> {
-                    switch( side )
-                    {
-                        case api::PatchSide::S0: return { size_t{ 0 }, true };
-                        case api::PatchSide::S1: return { lengths.at( 0 ) - 1, true };
-                        case api::PatchSide::T0: return { true, size_t{ 0 } };
-                        case api::PatchSide::T1: return { true, lengths.at( 1 ) - 1 };
-                    }
-                }( side );
-
-                std::vector<size_t> out;
-                out.reserve( lengths.at( is_S ? 0 : 1 ) );
-
-                const size_t offset = is_S ? 0 : component_bases.at( 0 )->numFunctions();
-
-                util::iterateTensorProduct( lengths, { 0, 1 }, iter_dir, [&]( const util::IndexVec& iv ) {
-                    out.emplace_back( util::flatten( iv, lengths ) + offset );
-                } );
-
-                return out;
+                return api::patchSidePerpendicularHDivFunctions( nsd.HDIV_ss, side );
             },
-            "A list of all HDIV functions which are nonzero on and perpendicular to a given side of the discretization "
-            "spline patch",
+            "The H(div) functions whose normal component is nonzero somewhere on a given side of the spline patch, "
+            "ascending. Raises ValueError for an unknown side.",
             "side"_a )
         .def( "knotVectors", []( const api::NavierStokesTPDiscretization& nsd ) {
             const auto comps = tensorProductComponentSplines( nsd.H1_ss );
@@ -555,7 +474,9 @@ PYBIND11_MODULE( splines, m )
                        const Eigen::VectorXd&>(),
               "Create a tensor-product Navier-Stokes discretization with rational geometry. The analysis spaces remain "
               "polynomial; geometry is evaluated with homogeneous NURBS control points built from the Euclidean control "
-              "points and weights.",
+              "points and weights."
+              " Raises ValueError unless det( dx/ds ) is positive and finite at ( degree + 1 )^2 interior points of "
+              "every level 0 element; a geometry whose dx/ds is not square is not checked.",
               "knot_vec_s"_a,
               "knot_vec_t"_a,
               "degree_s"_a,
@@ -576,7 +497,9 @@ PYBIND11_MODULE( splines, m )
               "Create a B-spline discretization for Navier Stokes problems, consisting of an H1 spline space with the "
               "given knot vectors, an HDiv spline space taking the H1 space as its primal basis, and an L2 spline "
               "space, which has reduced degree from H1 in both directions. The geometry is defined by the H1 space and "
-              "the provided control points.",
+              "the provided control points."
+              " Raises ValueError unless det( dx/ds ) is positive and finite at ( degree + 1 )^2 interior points of "
+              "every level 0 element; a geometry whose dx/ds is not square is not checked.",
               "knot_vec_s"_a,
               "knot_vec_t"_a,
               "degree_s"_a,
@@ -768,45 +691,10 @@ PYBIND11_MODULE( splines, m )
         .def(
             "boundaryPerpendicularHDivFuncs",
             []( const api::NavierStokesHierarchicalDiscretization& nsd, const api::PatchSide& side ) {
-                const bool is_S = side == api::PatchSide::S0 or side == api::PatchSide::S1;
-
-                const auto& scalar_hier_bases = nsd.HDIV_ss.scalarBases();
-                const basis::HierarchicalTPSplineSpace& hier_comp = is_S ? *scalar_hier_bases.at( 0 ) : *scalar_hier_bases.at( 1 );
-
-                const auto get_iter_dir = [&side]( const util::IndexVec& lengths ) -> SmallVector<std::variant<bool, size_t>, 3> {
-                    switch( side )
-                    {
-                        case api::PatchSide::S0: return { size_t{ 0 }, true };
-                        case api::PatchSide::S1: return { lengths.at( 0 ) - 1, true };
-                        case api::PatchSide::T0: return { true, size_t{ 0 } };
-                        case api::PatchSide::T1: return { true, lengths.at( 1 ) - 1 };
-                    }
-                };
-
-                const size_t offset = is_S ? 0 : scalar_hier_bases.at( 0 )->numFunctions();
-                const size_t num_levels = hier_comp.basisComplex().parametricAtlas().cmap().numLevels();
-
-                std::vector<size_t> result; // LIKELY SLOW as I'm not reserving.
-                for( size_t i = 0; i < num_levels; i++ )
-                {
-                    const basis::TPSplineSpace& comp = *hier_comp.refinementLevels().at( i );
-                    const util::IndexVec lengths = getTPLengths( comp );
-                    const auto iter_dir = get_iter_dir( lengths );
-                    const auto& exop = hier_comp.levelExtractionOperators().at( i );
-
-                    util::iterateTensorProduct( lengths, { 0, 1 }, iter_dir, [&]( const util::IndexVec& iv ) {
-                        const size_t fid = util::flatten( iv, lengths );
-                        for( Eigen::SparseMatrix<double>::InnerIterator it( exop, fid ); it; ++it )
-                            result.push_back( it.row() + offset );
-                    } );
-                }
-
-                std::ranges::sort( result );
-                result.erase( std::ranges::unique( result ).end(), result.end() );
-                return result;
+                return api::patchSidePerpendicularHDivFunctions( nsd.HDIV_ss, side );
             },
-            "A list of all HDIV functions which are nonzero on and perpendicular to a given side of the discretization "
-            "spline patch",
+            "The H(div) functions whose normal component is nonzero somewhere on a given side of the spline patch, "
+            "ascending. Raises ValueError for an unknown side.",
             "side"_a )
         .def(
             "checkRefinementPolicy",
@@ -836,7 +724,9 @@ PYBIND11_MODULE( splines, m )
                        const std::vector<std::vector<std::pair<size_t, size_t>>>>(),
               "Create a hierarchical Navier-Stokes discretization with rational NURBS geometry. The analysis spaces "
               "remain polynomial; geometry is evaluated with homogeneous NURBS control points built from the "
-              "Euclidean control points and weights.",
+              "Euclidean control points and weights."
+              " Raises ValueError unless det( dx/ds ) is positive and finite at ( degree + 1 )^2 interior points of "
+              "every level 0 element; a geometry whose dx/ds is not square is not checked.",
               "knot_vec_s"_a,
               "knot_vec_t"_a,
               "degree_s"_a,
@@ -851,7 +741,9 @@ PYBIND11_MODULE( splines, m )
                        const Eigen::MatrixXd&,
                        const std::vector<std::vector<std::pair<size_t, size_t>>>>(),
               "Create a hierarchical Navier-Stokes discretization with rational NURBS geometry using homogeneous "
-              "control points.",
+              "control points."
+              " Raises ValueError unless det( dx/ds ) is positive and finite at ( degree + 1 )^2 interior points of "
+              "every level 0 element; a geometry whose dx/ds is not square is not checked.",
               "knot_vec_s"_a,
               "knot_vec_t"_a,
               "degree_s"_a,
@@ -872,7 +764,9 @@ PYBIND11_MODULE( splines, m )
                        const std::vector<std::vector<std::pair<size_t, size_t>>>>(),
               "Create a hierarchical Navier-Stokes discretization for the adaptive local refinement path. The marked "
               "cells are expected to come from a fixed parametric adaptive selector on the Python side. This class "
-              "currently reuses the compatible hierarchical backend.",
+              "currently reuses the compatible hierarchical backend."
+              " Raises ValueError unless det( dx/ds ) is positive and finite at ( degree + 1 )^2 interior points of "
+              "every level 0 element; a geometry whose dx/ds is not square is not checked.",
               "knot_vec_s"_a,
               "knot_vec_t"_a,
               "degree_s"_a,
@@ -891,7 +785,9 @@ PYBIND11_MODULE( splines, m )
                        const std::vector<std::vector<std::pair<size_t, size_t>>>>(),
               "Create a NURBS hierarchical Navier-Stokes discretization for the adaptive local refinement path. The "
               "marked cells are expected to come from a fixed parametric adaptive selector on the Python side. This "
-              "class currently reuses the compatible hierarchical backend while preserving rational geometry.",
+              "class currently reuses the compatible hierarchical backend while preserving rational geometry."
+              " Raises ValueError unless det( dx/ds ) is positive and finite at ( degree + 1 )^2 interior points of "
+              "every level 0 element; a geometry whose dx/ds is not square is not checked.",
               "knot_vec_s"_a,
               "knot_vec_t"_a,
               "degree_s"_a,
@@ -906,7 +802,9 @@ PYBIND11_MODULE( splines, m )
                        const Eigen::MatrixXd&,
                        const std::vector<std::vector<std::pair<size_t, size_t>>>>(),
               "Create a NURBS hierarchical Navier-Stokes discretization for the adaptive local refinement path using "
-              "homogeneous control points.",
+              "homogeneous control points."
+              " Raises ValueError unless det( dx/ds ) is positive and finite at ( degree + 1 )^2 interior points of "
+              "every level 0 element; a geometry whose dx/ds is not square is not checked.",
               "knot_vec_s"_a,
               "knot_vec_t"_a,
               "degree_s"_a,
@@ -961,7 +859,8 @@ PYBIND11_MODULE( splines, m )
               "dyadic refinement of level l on every patch. elems_to_refine[l] lists the level l leaves to refine. "
               "Raises IndexError for a patch or element outside the discretization, RuntimeError for an element to "
               "refine that is not a leaf, and ValueError for malformed gluing or geometry, or patch geometries that "
-              "disagree on a shared H1 coefficient.",
+              "disagree on a shared H1 coefficient, or a patch that fails the orientation sample of "
+              "NavierStokesTPDiscretization (the message names the patch).",
               "patches"_a,
               "gluing"_a,
               "elems_to_refine"_a )
@@ -1015,6 +914,55 @@ PYBIND11_MODULE( splines, m )
             "level"_a,
             "Return tensor-cell supports of all L2 functions of one patch on one refinement level, keyed by the ids of "
             "that patch's level space; l2PatchLevelActiveIds selects the active ones." )
+        .def(
+            "patchInterfaceEdgeSegments",
+            [edge_segment_dicts]( const api::NavierStokesHierarchicalMultiPatchDiscretization& nsd ) {
+                return edge_segment_dicts( api::patchInterfaceEdgeSegments( nsd ) );
+            },
+            "Returns one interiorEdgeSegments record per patch-interface fragment, the part of a glued side shared "
+            "by one leaf on each patch. Either element's normal coordinate may be 0 or 1, and on a reversed "
+            "interface second's tangential coordinate decreases." )
+        .def(
+            "boundaryPatchSides",
+            []( const api::NavierStokesHierarchicalMultiPatchDiscretization& nsd ) {
+                return api::boundaryPatchSides( nsd );
+            },
+            "The PatchSideRefs glued to no other patch, by patch, then S0, S1, T0, T1." )
+        .def(
+            "boundaryEdges",
+            []( const api::NavierStokesHierarchicalMultiPatchDiscretization& nsd,
+                const size_t patch,
+                const api::PatchSide side ) {
+                return api::patchSideEdges( nsd, { patch, side } );
+            },
+            "The leaf edges on one unglued side of one patch. Raises IndexError for a patch outside the "
+            "discretization and ValueError for an unknown or glued side.",
+            "patch"_a,
+            "side"_a )
+        .def(
+            "boundaryElementDarts",
+            []( const api::NavierStokesHierarchicalMultiPatchDiscretization& nsd,
+                const size_t patch,
+                const api::PatchSide side ) {
+                py::list out;
+                for( const topology::Dart::IndexType d : api::patchSideElementDarts( nsd, { patch, side } ) )
+                    out.append( d );
+                return out;
+            },
+            "Lowest dart id of every leaf element touching one unglued side of one patch. Raises as boundaryEdges.",
+            "patch"_a,
+            "side"_a )
+        .def(
+            "boundaryPerpendicularHDivFuncs",
+            []( const api::NavierStokesHierarchicalMultiPatchDiscretization& nsd,
+                const size_t patch,
+                const api::PatchSide side ) {
+                return api::patchSidePerpendicularHDivFunctions( nsd, { patch, side } );
+            },
+            "The global H(div) functions whose normal component is nonzero somewhere on one unglued side of one patch, "
+            "ascending. Raises as boundaryEdges.",
+            "patch"_a,
+            "side"_a )
         .def(
             "checkRefinementPolicy",
             []( const api::NavierStokesHierarchicalMultiPatchDiscretization& nsd, const api::RefinementPolicy policy ) {

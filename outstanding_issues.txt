@@ -2819,7 +2819,11 @@ MEDIUM PRIORITY — Architectural / Correctness
              front-of-path move MEASURED on a scratch copy only: with a
              stale splines first on PYTHONPATH, the import took the stale
              module before the change and the build after.  The test
-             itself is not started.
+             itself is not started.  [SINGLE PATCH DONE 2026-12-01,
+             StokesFlow uncommitted: STEP 10.8 below.  Multipatch,
+             Sweeps side: increments 1 to 5 done 2026-12-01,
+             uncommitted; StokesFlow side handed off in
+             docs/multipatch_stokes_handoff.md]
        10.9  Documentation and ledger.
        Deferred: multipatch grading, including edge-versus-corner
          adjacency (D1), for which Sweeps could expose cross-interface
@@ -4750,6 +4754,402 @@ MEDIUM PRIORITY — Architectural / Correctness
        supports of every level function; D, recorded as item 22.  No
        profile after C exists.  As at the first half, nothing measured
        blocks 10.8; StokesFlow's per-cycle costs are 10.8's to measure.
+     STEP 10.8, SINGLE PATCH (2026-12-01).  In StokesFlow, edited at the
+       user's request on 7c309a4; uncommitted when recorded (the user
+       commits there).  Two changes:
+       - Problem_Setup.py: requireRefinementPolicy(NFormSupport) on each
+         new hierarchy, after the residual trial mesh (line 821) and
+         after the box mesh (line 488).  A violation raises
+         spline.PolicyViolation and stops the run.  Contract change:
+         with USE_HIERARCHICAL_COMPATIBILITY_CLOSURE = False the raw
+         marks are refined, and a run that went on with a mesh failing
+         P_n now raises.  NURBS annulus meshes take the same call (the
+         binding is in RefinementPolicyBindings_smoke.py); not run
+         through the loop.
+       - tests/test_closure_policy.py, pytest, new.  It drives
+         close_multilevel_residual_cells with random marks and
+         residuals=[] (ranking only, as the box path does), no solve, on
+         its own 8x8 unit square with open smooth knots; degrees 2-4,
+         4 seeds x 3 cycles.  One case per degree and setting (full,
+         no_neighborhood, no_grading, neither), each reporting all its
+         pins: P_n holds every cycle; every raw mark is kept; at least 6
+         checked cycles; finest level at least 2; an enabled step adds
+         cells and a disabled one none; closure_added > 0 with the
+         neighbourhood off.  The added counts are coverage pins (the
+         steps acted in this fixture), not a P_n criterion (D4); P_n is
+         the validator's.  Negative control per degree: refining the raw
+         marks must fail P_n, and require must raise PolicyViolation.
+         Run from the StokesFlow root:
+           SWEEPS_API_PATH=<sweeps>/build/src/api python -m pytest tests
+       MEASURED, python 3.8 -B, on battery in Low Power Mode, so the
+       timings are not comparable with 2026-11-30's:
+       - 15 passed in 10.5 s, from the StokesFlow root and from another
+         folder; with -p no:cacheprovider and PYTHONDONTWRITEBYTECODE=1
+         nothing is written into the repository.
+       - Smallest margins over the four settings and three degrees: 0
+         rejected; finest level 3; grading_added 10 where on;
+         closure_added 62 with the neighbourhood off;
+         support_neighborhood_added 180 where on.  Raw marks failed P_n
+         in cycle 0 for all 12 degree and seed pairs.
+       - Five mutants of close_multilevel_residual_cells, in scratch
+         copies.  Identity: all 12 positive cases fail on P_n.  Grading
+         ignored: exactly the 6 grading-on cases fail, on
+         grading_added=0.  Neighbourhood ignored: exactly the 6
+         neighbourhood-on cases, on support_neighborhood_added=0.
+         Reject all: all 12, on checked cycles, finest level and the
+         added counts.  Drop one raw mark: all 12 on P_n; the
+         dropped-mark pin also fired (read in one case, degree 3
+         neither).
+       - The loop, from a scratch copy of 7c309a4 with the guarded
+         Problem_Setup.py: Stokes, nelem 4, degree 3, the singular
+         problem, exact_gradient = None.  Residual, 3 cycles: passed;
+         active DOFs 120, 201, 282 and 9 cells refined per cycle, as in
+         the 2026-11-30 run with the check printed.  Box, 3 refinements:
+         passed; the neighbourhood added 12, 20 and 36 cells; active
+         DOFs 464, 788, 1688.  With a closure mutant returning level-0
+         cell (1, 1), both paths stop at the guard (lines 821 and 488):
+         PolicyViolation on patch 0, level 0, cell (1, 1).
+       - Check cost per cycle, from the 2026-11-30 run log (power state
+         not recorded; Navier-Stokes, nelem 4, 6 cycles, a 224 s run):
+         0.1, 0.2, 0.6, 2.4, 10.0, 46.5 ms.  Deeper cycles unmeasured.
+       Limits.  The pytest file does not estimate or mark; it covers
+       close, construct and validate.  Estimate and mark meet P_n only
+       in the loop, through the guard (the runs above), not in a
+       committed test.  The negative control fails at the level 0 to 1
+       transition only; deeper transitions are covered on the passing
+       side.  Evidence, not proof: the closure is still not certified
+       (D4); the guard enforces P_n.  Still open in 10.8: multipatch
+       with synthetic marks.
+     STEP 10.8, MULTIPATCH, SWEEPS SIDE (2026-12-01).  The user's request:
+       finish what Sweeps can do alone, then leave StokesFlow's author
+       what they need to integrate.  Decisions, approved 2026-12-01:
+       (A) the single-patch interiorEdgeSegments pairing moves from its
+       binding into C++, shared with multipatch; (B) item 21 is done
+       here; (C) multipatch interiorEdgeSegments returns segments
+       instead of raising NotImplementedError (contract change; the
+       smoke pin is replaced); (D) a boundary query on a glued side
+       raises ValueError.
+       ARGUED-FROM-CODE before starting:
+       - HierarchicalMultiPatchParametricAtlas forwards parametricStarts
+         and parametricLengths to the patch's atlas: patch-local.
+       - elements() names each leaf by its lowest dart in its patch's
+         map; DartRanges adds a per-patch offset, so that is also the
+         lowest global dart of the face.
+       - patchTraceMeshInterfaces covers hierarchical multipatch spaces,
+         coarse-fine fragments and reversed sides; its element is any
+         leaf dart, so a consumer takes lowestDartId.
+       - The per-patch H(div) space numbers component 0's functions,
+         then component 1's; functionIdMap()[patch][local] is global.
+       - SharedInterfaceRefinement_test checks H(div) normal traces on
+         fragments with evaluateSpatialHDivBasisValues already; the API
+         class's evaluators and the Python path are untested.
+       Increments, each tested before the next:
+       1. Evaluation.  Catch2 drives the API class's own evaluators on
+          the step 10.5 layouts (non-affine F, degrees 2 and 3).  On
+          every fragment, at fragment points 0.2 and 0.7 (off the
+          midpoint, which a reversal fixes), both sides map to one
+          physical point, and random H(div) and H1 fields have equal
+          normal flux and value.  A Python smoke test repeats it
+          through the bindings.
+       2. Segments.  Native interiorEdgeSegments (single patch: the
+          moved pairing; multipatch: the pairing per patch plus the
+          fragments) and patchInterfaceEdgeSegments.  Oracle per
+          segment at q = 0, 0.2, 0.7, 1: one physical point, equal
+          normal flux and H1 value; the segments tile each interior
+          edge once; every dart is an elements() dart.  Single-patch
+          output compared exactly with the binding's before the move.
+       3. Boundary by (patch, side): boundaryPatchSides, boundaryEdges,
+          boundaryElementDarts, boundaryPerpendicularHDivFuncs.  Item
+          21's native selection for one patch, composed through
+          functionIdMap.  Oracle: the normal component evaluated along
+          the side.
+       4. Handoff: contract note, two-patch example, StokesFlow work
+          list, closure-support question (for the user to send).
+       5. Orientation (added at the user's request): every
+          constructor samples det( dx/ds ) > 0, single and multipatch.
+       TOOLCHAIN (MEASURED 2026-12-01).  The Command Line Tools update of
+       2026-11-24 (Apple clang 21, SDK 26.5) made build/ rebuild from
+       scratch, and src/util failed: deps' ecpp static_vector.hpp calls
+       std::launder without including <new>, which SDK 26.5's libc++ no
+       longer brings in through <memory>.  A minimal launder file with
+       the same flags compiled, so the header was the cause.  Fix:
+       src/util/SmallVector.hpp includes <new> first (deps/ is fetched
+       and gitignored).  After a full rebuild, ctest passed 301 of 301.
+       Every library and both Python modules now come from clang 21.
+       INCREMENT 1 RESULTS (MEASURED 2026-12-01, uncommitted).
+       HierarchicalMultiPatchAmr_test gained two cases, run on 4 layouts
+       x degrees 2, 3 (8 assertions each), both passing:
+       - "Multipatch parent frames": every leaf is named by its lowest
+         dart, and its parent (0.2, 0.7) maps to F after the patch map
+         at those fractions of its s and t spans.
+       - "API evaluators across patch interfaces": on every
+         patchTraceMeshInterfaces fragment at xi 0.2 and 0.7, the two
+         sides' leaves map to one point, with equal H1 value and H(div)
+         normal flux (random fields); blind-check guards are a
+         tangential jump somewhere and a nonzero flux.
+       Probes on the test's fragment-to-parent map, predicted first:
+       P1 dropping the reversal failed exactly half turn and quarter
+       turn at both degrees (points, H1, flux); P2 dropping offset and
+       scale failed all 8 fixtures.  The parent-frame case passed both.
+       Restored by copy, sha1 equal to the backup.
+       test/MultiPatchStokesQueries_smoke.py (ctest
+       python_multipatch_stokes_queries_smoke_test) repeats it through
+       the bindings: two glued patches, non-affine G at the Greville
+       points, coarse-fine both ways along the interface.  It checks
+       element darts, basis shapes, connectivity range, 4 overlapping
+       interface pairs, and one point, H1 value and flux at 0.2 and 0.7
+       of each overlap.  On scratch copies: negating one side's H(div)
+       gave exactly 8 flux problems; reversing the second side's
+       coordinate gave 8 point problems, plus H1 and flux problems.
+       INCREMENT 2 RESULTS (MEASURED 2026-12-01, uncommitted).
+       Contract change (C): interiorEdgeSegments on a multipatch
+       discretization returns segments; it raised NotImplementedError.
+       Native, in src/api/NavierStokesDiscretization.cpp: EdgeSegment;
+       interiorEdgeSegments (the binding's pairing moved verbatim, plus
+       a same-patch filter, then patchInterfaceEdgeSegments for
+       multipatch); patchInterfaceEdgeSegments (one segment per
+       fragment, darts through lowestDartId).  The bindings only
+       marshal; the base binding's 84-line pairing is gone.
+       - Single-patch output before and after the move: byte-identical
+         (136 records over 4 fixtures, one capture script, cmp).
+       - HierarchicalMultiPatchAmr_test gained two cases, both passing:
+         multipatch on 4 layouts x degrees 2, 3 (8), and each patch of
+         each layout alone (16).  Oracles: every dart is an elements()
+         dart; patchInterfaceEdgeSegments is the tail of
+         interiorEdgeSegments, its segments join two patches and the
+         rest one; same-patch segments put first at normal coordinate
+         1 and second at 0; at q = 0, 0.2, 0.7, 1 both ends are one
+         point with equal H1 value and normal flux (random fields;
+         guards: a tangential jump, a nonzero flux); each leaf side is
+         tiled exactly once, an unglued patch side not at all.
+       Probes on the native code, predicted first, restored by copy
+       (sha1 equal to the backup):
+       P1 no same-patch filter: all 8 multipatch fixtures failed
+          (patches, points, tiling); single patch passed.  PREDICTED
+          WRONG for stacked, predicted to pass: each patch's atlas
+          starts at 0 whatever its knots (ParametricAtlas1d sums span
+          lengths), so stacked's patch 1 has s in [0, 2], not [5, 7].
+       P2 fragment dart without lowestDartId: everything passed.  In
+          every fixture the fragment's dart was already the lowest, so
+          these oracles cannot tell lowestDartId from the identity; it
+          guards TraceMeshSide's "unspecified which" (TraceMesh.hpp),
+          not a case any fixture reaches.
+       P3 second's endpoints swapped: all 8 multipatch fixtures failed
+          on points, H1 and flux, with no tiling problem; single
+          passed.
+       P4 same-patch first = upper at normal coordinate 0: all 24
+          failed, with only the first-is-lower problem.
+       P5 last fragment dropped: all 8 multipatch failed with exactly
+          two untiled leaf sides each; single passed.
+       Python: HierarchicalMultiPatchAmr_smoke.py's refusal pin became
+       32 segments for both call forms and 2 for
+       patchInterfaceEdgeSegments (by hand), with record keys, Face
+       types, elements() darts, 2-vector points, and interface records
+       joining patches 0 and 1.  Scratch probes: Face type int gave
+       exactly 66 problems; patch 0 for every dart gave exactly 2.
+       Full ctest 303 of 303.  StokesFlow tests, read-only against
+       this build: 15 passed.
+       INCREMENT 3 RESULTS (MEASURED 2026-12-01, uncommitted).
+       Native, in src/api/NavierStokesDiscretization.cpp:
+       patchSidePerpendicularHDivFunctions for one tensor-product or
+       hierarchical H(div) space (item 21: the component whose normal
+       is the side's axis, its first or last layer, through each
+       level's extraction operator for hierarchical); and, by
+       PatchSideRef on a multipatch discretization, boundaryPatchSides,
+       patchSideEdges (the patch's own, through toGlobalDart),
+       patchSideElementDarts and patchSidePerpendicularHDivFunctions
+       (the patch's own, through functionIdMap).  Multipatch bindings:
+       boundaryPatchSides(), boundaryEdges(patch, side),
+       boundaryElementDarts(patch, side) and
+       boundaryPerpendicularHDivFuncs(patch, side).  The base class
+       binds none of the four, so nothing is shadowed.
+       Contract changes, not mechanical:
+       - single-patch boundaryPerpendicularHDivFuncs raises ValueError
+         for an unknown side; it fell off a switch (item 21).
+       - Its hierarchical output is ascending and distinct.  The old
+         binding sorted, then erased from unique(...).end(), which is
+         the vector's end: it erased nothing.  Each list was the
+         distinct ids, ascending, then a tail of 13 to 78 of them again.
+       - Tensor-product output is unchanged; it was already ascending.
+       - A multipatch boundary query raises IndexError for a patch
+         outside the discretization and ValueError for an unknown or a
+         glued side (D).
+       Single-patch output before and after, one capture script, 4
+       tensor-product and 4 hierarchical fixtures x 4 sides: the 16
+       tensor-product lists identical; all 16 hierarchical lists
+       changed, each to sorted(set(before)), 590 ids to 88.  StokesFlow
+       uses it only in find_normal_parallel_boundary_conditions
+       (Required/CommonFuncs.py line 277), which has no callers.
+       HierarchicalMultiPatchAmr_test gained four cases, all passing:
+       multipatch on 4 layouts x degrees 2, 3 (8 assertions); each
+       patch alone, hierarchical (16) and tensor product (16); and
+       refusals (68).  Oracle per unglued side, a throw failing that
+       side alone: the expected leaves are those on the open side;
+       each edge's face is one of them; each edge vertex's parent point
+       is a corner of that leaf on the side, the two distinct, and maps
+       through the geometry to the patch map at that corner; the sorted
+       faces and darts equal the expected leaves; at 0.07, 0.3, 0.5,
+       0.71, 0.93 along each such leaf side, the functions with spatial
+       normal flux above 1e-6 of the largest somewhere are exactly the
+       answer, and a ratio between 1e-12 and 1e-6 is a problem.
+       Guards: some leaves, some nonzero and some zero flux.  The
+       multipatch case also checks boundaryPatchSides is the
+       complement of the gluing, in order.  Refusals: per layout, an
+       unknown side and both glued sides raise invalid_argument from
+       all three functions, the glued message naming it; a patch past
+       the last raises out_of_range; the single-patch selections raise
+       invalid_argument for an unknown side.
+       Probes on the native code, predicted first, restored by copy
+       (sha1 equal to the backup):
+       P1 the other H(div) component: all 40 selection fixtures failed
+          on functions; refusals passed.
+       P2 S1's layer one short: S1 failed in 6 of 8 multipatch
+          fixtures (half turn, both S1 glued, passed) and in all 32
+          single-patch ones.
+       P3 no glued check: exactly 28 refusal assertions failed (2
+          sides x 3 functions + the message, x 4 layouts).
+       P4 no toGlobalDart: all 8 multipatch fixtures failed.  At first
+          a throw ("Phi 1 operation unfound!") hid every other side;
+          after the per-side catch, only patch 1's sides failed.
+       P5 local function ids: all 8 multipatch fixtures failed.
+       P6 the old erase: the 12 hierarchical fixtures with 2+ levels
+          and all 8 multipatch failed; the 4 single-level fixtures and
+          all tensor-product ones passed.
+       P8 phi1 of each edge: all 8 multipatch fixtures failed on
+          vertices; faces and darts passed.  PREDICTED INCOMPLETE: the
+          edges were also degenerate (as many as the vertex problems),
+          which was not predicted.
+       Python: MultiPatchStokesQueries_smoke.py checks the four
+       multipatch methods' shapes, the darts against
+       activeLeafElementInfo, ascending distinct in-range functions,
+       and the three refusal messages for all three methods.
+       PatchSideBindings_smoke.py (tracked) gained shapes for every
+       side, T1 = [35, 36, 37] on tensor product 2 x 4 (by hand) and
+       the unknown-side message.  Scratch probes: the multipatch list
+       reversed gave exactly 6 problems, one per unglued side; the
+       single-patch lists with their first id appended gave exactly 9.
+       Full ctest 307 of 307.  StokesFlow tests, read-only against
+       this build: 15 passed, its git status unchanged.
+       INCREMENT 4 RESULTS (MEASURED 2026-12-01, uncommitted).
+       Handoff to StokesFlow; no native or binding change.  New,
+       untracked: docs/multipatch_stokes_handoff.md (contract,
+       StokesFlow work list with file and line references, five
+       questions for closure and grading) and
+       docs/multipatch_stokes_example.py, registered in
+       test/CMakeLists.txt as python_multipatch_stokes_example_test
+       (exit 77 without numpy).  The example: two degree-2 patches
+       under a non-affine map, glued (0, S1)-(1, S0), one mark per
+       patch so the interface is coarse-fine one way for y in [0, 1]
+       and the other way for y in [1, 2].  It prints leaves [7, 9];
+       H1 36, H(div) 62, L2 27; shared H(div) ids [3, 7, 11]; 6
+       unglued sides, 22 normal ids; 27 segments, 4 on the
+       interface; largest tangential jump 0.688; mass matrix 62 x 62,
+       smallest eigenvalue 0.00771.  It checks the leaves, that the
+       interface segments are the tail, one physical point and equal
+       normal flux at q = 0.25, 0.5, 0.75 on each interface segment,
+       and a symmetric positive definite mass matrix.
+       Example mutants, scratch copies, NOT PREDICTED IN WRITING:
+       second's parent point at 1 - q gave 16 problems (8 point, as
+       q = 0.5 is unmoved, and 8 flux); second's field negated gave
+       12, all flux.
+       Facts behind the note.  Re-run probe: a patch with s knots
+       5..8 reports parametricPoint s = 3.0 at its s = 1 corner;
+       breaks or degree along a glued side differing, or scaled
+       ([0, 1, 2] against [0, 2, 4]), raise; normal degree may
+       differ.  Second probe, predicted first, all held: a side glued
+       twice raises ValueError; a mark on patch 2 raises IndexError;
+       PolicyFailure has patch; every basis method StokesFlow's
+       Required/ calls exists except knotVectors,
+       hierarchicalRefinementDiagnostics and l2LevelSupports;
+       localizePoint and localizeParentPoint give the same mapping,
+       and piolaTransformedHDIVBasis equals
+       evaluateSpatialHDivBasisValues (difference 0.0).
+       StokesFlow, read only: the closure in use
+       (close_multilevel_residual_cells) accepts on L2 active ids and
+       L2 supports only, and prints the Euler result as "not used for
+       acceptance"; close_residual_marked_cells and
+       find_normal_parallel_boundary_conditions have no callers.
+       ARGUED FROM CODE, not run: interior penalty and the
+       traction-jump estimator accept interface segments unchanged
+       (normal from the geometry; the estimator's sign cancels).
+       Full ctest 308 of 308.  StokesFlow tests, read-only against
+       this build: 15 passed, its git status unchanged.
+       INCREMENT 5 RESULTS (MEASURED 2026-12-01, uncommitted).
+       The user's request: "Please perform the single and multipatch
+       det J check at initialization."  CONTRACT CHANGE, not
+       mechanical: every Navier-Stokes discretization constructor
+       throws std::invalid_argument (Python ValueError) unless
+       det( dx/ds ) is positive and finite at the ( p_s + 1 )( p_t + 1 )
+       interior points ( k + 1/2 ) / ( p + 1 ) of every level 0
+       element.  Before, a reflected or folded geometry constructed.
+       - Level 0, not the leaves: the outcome does not depend on the
+         marks, so an AMR loop cannot start failing mid-run, and the
+         cost does not grow with refinement.
+       - NURBS classes sample the rational map (NURBSSpaceEvaluator
+         on the homogeneous points).  The base public constructors
+         delegate to a protected constructor tagged
+         DeferOrientationCheck, then check; the NURBS constructors
+         call the tagged one, then check rationally.
+       - Multipatch: per patch, after the shared-coefficient check,
+         with the prefix "Patch N: ".  A non-finite control point is
+         refused before either ("Control points must be finite.").
+       - Not checked when dx/ds is not square (3 rows of control
+         points); such geometry constructs as before.
+       - globallyHRefine and globallyPElevate build through the public
+         constructors, so they are checked too.
+       A sample refutes positivity, never proves it: a fold between
+       samples passes.  FUTURE WORK, option (b): a certificate, all
+       Bernstein coefficients of det J positive per element, which
+       proves det J > 0; for NURBS, of w^3 det J, which is polynomial.
+       Tests: test/GeometryOrientation_test.cpp, 7 cases, each over
+       TP, NURBS TP, hierarchical, NURBS hierarchical, adaptive local,
+       NURBS adaptive local and multipatch unless named:
+       - identity builds;
+       - one folded element (3 x 2 cells, p = 2, control point
+         ( s 4, t 0 ) moved to ( 0, 0 ): det = 1 - 6 u ( 1 - v )^2 on
+         element ( 2, 0 ), 1 elsewhere), that element marked: exact
+         message, "-1.08333 ... element ( 2, 0 )";
+       - reflected in t: "-1 at";
+       - NaN control point: exact "nan ... ( 2, 0 )" (multipatch: its
+         finiteness message); geometry x 1e200: "inf at";
+       - rational map: control point ( s 2, t 1 ) moved to ( 1.5, 3 ),
+         weight 0.1: the 4 polynomial builders throw, the 3 NURBS
+         ones construct.  Re-measured probe: polynomial sample
+         -0.331019 on element ( 1, 1 ); least rational det on a
+         41 x 41 grid per element 0.4297;
+       - 3-row geometry, identity and reflected, lifted to z = 0:
+         constructs;
+       - two patches: both reflected "Patch 0: ... -1 at"; one
+         reflected keeps the shared-coefficient message; patch 1
+         folded back over patch 0 "Patch 1: ... -1.5 at".
+       MultiPatchStokesQueries_smoke.py: TP, NURBS TP and multipatch
+       on the smoke's patches reflected in y = 1 raise ValueError,
+       "[Patch 0: ]det( dx/ds ) = -0.997188 ... ( 0, 0 )"; TP and
+       NURBS TP on the unreflected patch construct.
+       Mutants, predicted in writing first, restored by shutil.copy,
+       sha1 checked: M1 TP check skipped; M2 NURBS checked
+       polynomially on the Euclidean points; M2b NURBS checked
+       polynomially on the homogeneous points (3 x 2, so skipped);
+       M3 isfinite dropped; M4 hierarchical check skipped; M5
+       multipatch loop removed; M6 NURBS hierarchical check skipped;
+       M7 ( j, i ) reported.  Each failed the predicted assertions.
+       NOT PREDICTED: M5 also failed rational[multipatch], whose
+       builder is in that case's polynomial branch; M2b also failed
+       the smoke (NURBS TP reflected).  M1 and M5 failed the smoke as
+       predicted.
+       Docs: the 8 single-patch constructor docstrings and the
+       multipatch one name the ValueError; the handoff note gains
+       Orientation in section 1, and its Normal sign item says a
+       reflected patch cannot reach the face loops.  The example's
+       mass matrix uses the signed det: MEASURED in [0.834, 0.999] on
+       a 41 x 41 grid per element.  (det = 1 - 0.02 x y is the analytic
+       map's; the spline only interpolates it at Greville points.)
+       StokesFlow, read only: every geometry family constructs (unit,
+       square, curved bicubic, NURBS quarter annulus; p = 2, 3, 4; TP
+       and hierarchical; globallyPElevate and globallyHRefine on the
+       annulus).
+       Full ctest 315 of 315 (308 + the 7 new cases).  StokesFlow
+       tests: 15 passed, its git status unchanged.
 
 
 2. Per-Element DOF Alignment at Flipped Multi-Element Patch Interfaces
@@ -5654,10 +6054,16 @@ BLOCKING ITEM 1 STEP 6 — Found 2026-10-20, reviewed 2026-10-21
              the iter_dir lambda) and NavierStokesHierarchicalDiscretization
              (line 713, switch in get_iter_dir)
 
-    Status: ARGUED-FROM-CODE, unprobed (a probe would run undefined
+    Status: DONE 2026-12-01, uncommitted, in STEP 10.8 increment 3: a
+    native patchSidePerpendicularHDivFunctions per patch, an unknown
+    side throwing std::invalid_argument (ValueError), Catch2 by normal
+    flux on every patch of the step 10.5 layouts, a smoke test for
+    shape and translation.  The move also found and fixed a second
+    defect: the hierarchical binding's list repeated ids after its
+    ascending distinct ids (see INCREMENT 3 RESULTS).
+    Before: ARGUED-FROM-CODE, unprobed (a probe would run undefined
     behavior, which shows nothing reliably).  Found by the item 19 review
-    (2026-11-12); confirmed by reading at f171434.  Nonblocking, not
-    scheduled.
+    (2026-11-12); confirmed by reading at f171434.
 
     FINDING.  Both lambdas return a SmallVector from a switch over the
     four PatchSide values with no default and no return after it.
@@ -5680,9 +6086,12 @@ BLOCKING ITEM 1 STEP 6 — Found 2026-10-20, reviewed 2026-10-21
              numFunctions() (line 162), prolongationOperator() (line 196);
              src/basis/NFormSupportPolicy.cpp (line 65);
              src/api/SplinesAPI.cpp  the l2LevelSupports binding (line
-             603) and the hierarchical boundaryPerpendicularHDivFuncs
-             binding (line 795); benchmarks/ThbActivity_benchmark.cpp
-             extractionNnz() (line 82)
+             520 since STEP 10.8; 603 before);
+             src/api/NavierStokesDiscretization.cpp  the hierarchical
+             patchSidePerpendicularHDivFunctions (line 737, since STEP
+             10.8 increment 3; before, a binding at SplinesAPI.cpp line
+             795); benchmarks/ThbActivity_benchmark.cpp extractionNnz()
+             (line 82)
 
     Status: cost MEASURED at STEP 10.7's first half (2026-11-17, before
     B1, B2 and C), not since; the change ARGUED-FROM-CODE, not designed.
@@ -5708,8 +6117,10 @@ BLOCKING ITEM 1 STEP 6 — Found 2026-10-20, reviewed 2026-10-21
     CONSUMERS, ARGUED-FROM-CODE.  connectivity() and extractionOperator()
     read the columns of a cell's level-space functions; numFunctions()
     reads the last operator's rows.  levelExtractionOperators() hands
-    the matrices to the boundaryPerpendicularHDivFuncs binding, which
-    reads a side's level-space columns, and to the benchmark's nonzero
+    the matrices to patchSidePerpendicularHDivFunctions (behind the
+    boundaryPerpendicularHDivFuncs bindings, single patch and
+    multipatch), which reads a side's level-space columns, and to the
+    benchmark's nonzero
     count, a stable field whose recorded values would no longer match.
     prolongationOperator keeps only the active columns of each product,
     so its result could stay the same with fewer intermediate columns.
